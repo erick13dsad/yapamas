@@ -8,7 +8,10 @@ import type {
   MidisPadronStats,
 } from '../types/yapamas';
 
-import type { RoleMigrationSummary } from '../services/yapamasFirestore';
+import type {
+  DemoMidisSeedResult,
+  RoleMigrationSummary,
+} from '../services/yapamasFirestore';
 
 interface AdminPanelViewProps {
   impact: ImpactMetrics;
@@ -30,6 +33,7 @@ interface AdminPanelViewProps {
   onLookupMidisCode: (code: string) => Promise<MidisLookupResult>;
   onReleaseMidisCode: (codigo: string, orgDocId?: string) => Promise<void>;
   onMigrateUserRoles: () => Promise<RoleMigrationSummary>;
+  onSeedDemoMidisOllas?: () => Promise<DemoMidisSeedResult>;
 }
 
 export function AdminPanelView({
@@ -45,11 +49,13 @@ export function AdminPanelView({
   onLookupMidisCode,
   onReleaseMidisCode,
   onMigrateUserRoles,
+  onSeedDemoMidisOllas,
 }: AdminPanelViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [migratingRoles, setMigratingRoles] = useState(false);
+  const [seedingDemoOllas, setSeedingDemoOllas] = useState(false);
 
   // Admin-only 500-batch importer state
   const [importing, setImporting] = useState(false);
@@ -155,6 +161,25 @@ export function AdminPanelView({
       );
     } finally {
       setInspecting(false);
+    }
+  };
+
+  const handleSeedDemoOllas = async () => {
+    if (!onSeedDemoMidisOllas) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setSeedingDemoOllas(true);
+    try {
+      const res = await onSeedDemoMidisOllas();
+      setStatusMsg(
+        `Seed de demostración listo: ${res.totalSeeded} ollas comunes de Lima (${res.codes.join(', ')}) cargadas en midis_ollas_padron${res.preservedClaims > 0 ? ` (${res.preservedClaims} reclamos preservados)` : ''}.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No pudimos cargar el seed de demostración.'
+      );
+    } finally {
+      setSeedingDemoOllas(false);
     }
   };
 
@@ -528,8 +553,9 @@ export function AdminPanelView({
               Registro de análisis con Gemini (ai_logs)
             </h2>
             <p className="font-body text-body-md text-on-surface-variant">
-              Auditoría de consultas a <span className="font-code text-label-sm">/api/ia/analizar-foto</span>,
-              uso de audio, peso estimado y borradores publicados.
+              Auditoría de consultas a <span className="font-code text-label-sm">/api/ia/analizar-foto</span>,{' '}
+              <span className="font-code text-label-sm">/api/ia/explicar-donacion</span> y{' '}
+              <span className="font-code text-label-sm">/api/ia/asistente</span>.
             </p>
           </div>
           <span className="font-code text-label-sm text-primary tabular-nums">
@@ -546,7 +572,7 @@ export function AdminPanelView({
                 key={log.id}
                 className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs"
               >
-                <div className="flex items-center justify-between gap-gutter-xs">
+                <div className="flex items-center justify-between gap-gutter-xs flex-wrap">
                   <span
                     className={`h-6 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm ${
                       log.estado === 'SUCCESS'
@@ -562,12 +588,13 @@ export function AdminPanelView({
                     {log.latenciaMs} ms
                   </span>
                 </div>
+                <span className="font-code text-[11px] text-primary">{log.endpoint}</span>
                 <p className="font-title text-label-lg text-on-surface">
                   {log.itemsDetectados} {log.itemsDetectados === 1 ? 'ítem' : 'ítems'} · ~
                   {log.pesoTotalEstimadoKg.toFixed(2)} kg
                 </p>
                 <p className="font-body text-label-sm text-on-surface-variant">
-                  {log.modelo} · {log.tieneAudio ? 'Con audio' : 'Solo foto'} ·{' '}
+                  {log.modelo} · {log.tieneAudio ? 'Con audio' : 'Solo foto/texto'} ·{' '}
                   {log.publicacionesCreadas} publicados
                 </p>
                 {log.errorMensaje && (
@@ -585,6 +612,57 @@ export function AdminPanelView({
           </p>
         )}
       </section>
+
+      {/* Demo Seed & Guided Testing Section */}
+      {onSeedDemoMidisOllas && (
+        <section className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+          <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-gutter-xs">
+              <h2 className="font-headline text-title-lg text-on-surface">
+                Seed de demostración (Lima Metropolitana)
+              </h2>
+              <p className="font-body text-body-md text-on-surface-variant">
+                Carga 8 ollas comunes rápidas (<span className="font-code text-label-sm">OC-LIM-001</span> a{' '}
+                <span className="font-code text-label-sm">OC-LIM-008</span>) mezclando coordenadas exactas
+                y ubicaciones aproximadas para probar el registro de ollas, geocodificación y priorización
+                de donaciones sin importar los 2,175 registros completos.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={seedingDemoOllas}
+              onClick={() => void handleSeedDemoOllas()}
+              className="min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary inline-flex items-center gap-gutter-xs hover:brightness-110 disabled:opacity-60 shrink-0"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                dataset
+              </span>
+              <span>
+                {seedingDemoOllas ? 'Cargando seed demo...' : 'Cargar 8 ollas demo en padrón'}
+              </span>
+            </button>
+          </header>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-sm">
+            <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-primary">
+                CÓDIGOS CON UBICACIÓN CONFIRMADA
+              </span>
+              <p className="font-code text-label-sm text-on-surface">
+                OC-LIM-001 (Surquillo) · OC-LIM-002 (Miraflores) · OC-LIM-005 (Ate) · OC-LIM-007 (Lince)
+              </p>
+            </div>
+            <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-warning">
+                CÓDIGOS CON UBICACIÓN APROXIMADA (GEOCODING)
+              </span>
+              <p className="font-code text-label-sm text-on-surface">
+                OC-LIM-003 (SJL) · OC-LIM-004 (VES) · OC-LIM-006 (Comas) · OC-LIM-008 (Chorrillos)
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Role Hygiene & Migration Section */}
       <section className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">

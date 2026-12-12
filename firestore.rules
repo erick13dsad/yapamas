@@ -329,7 +329,7 @@ service cloud.firestore {
         ])
         && data.uid is string && isValidId(data.uid)
         && data.business_id is string && isValidId(data.business_id)
-        && data.endpoint is string && data.endpoint in ['/api/ia/analizar-foto', '/api/ia/explicar-donacion']
+        && data.endpoint is string && data.endpoint in ['/api/ia/analizar-foto', '/api/ia/explicar-donacion', '/api/ia/asistente']
         && data.modelo is string && data.modelo.size() >= 1 && data.modelo.size() <= 60
         && data.estado is string && data.estado in ['SUCCESS', 'ERROR', 'FALLBACK_MANUAL']
         && data.tiene_audio is bool
@@ -868,7 +868,12 @@ service cloud.firestore {
       );
 
       allow create: if isVerifiedUser()
-        && (userHasActiveRole('empresa') || userHasActiveRole('organizacion') || isAdmin())
+        && (
+          (incoming().endpoint == '/api/ia/asistente' && userHasActiveRole('ciudadano')) ||
+          (incoming().endpoint == '/api/ia/explicar-donacion' && (userHasActiveRole('empresa') || userHasActiveRole('organizacion') || isAdmin())) ||
+          (incoming().endpoint == '/api/ia/analizar-foto' && userHasActiveRole('empresa')) ||
+          isAdmin()
+        )
         && isValidId(logId)
         && isValidAiLog(incoming())
         && incoming().uid == request.auth.uid

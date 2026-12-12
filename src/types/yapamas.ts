@@ -184,7 +184,7 @@ export interface AiLogRecord {
   id: string;
   uid: string;
   businessId: string;
-  endpoint: '/api/ia/analizar-foto';
+  endpoint: '/api/ia/analizar-foto' | '/api/ia/explicar-donacion' | '/api/ia/asistente';
   modelo: string;
   estado: 'SUCCESS' | 'ERROR' | 'FALLBACK_MANUAL';
   tieneAudio: boolean;
@@ -203,6 +203,24 @@ export interface ImpactMetrics {
   potentialBeneficiaries: number;
   estimatedRations: number;
   participatingBusinesses: number;
+}
+
+export interface ImpactBreakdown {
+  ventasCount: number;
+  donacionesCount: number;
+  kgVenta: number;
+  kgDonacion: number;
+}
+
+export interface ImpactRecentEvent {
+  id: string;
+  tipo: 'VENTA' | 'DONACION';
+  kg: number;
+  ahorro: number;
+  racionesEstimadas: number;
+  distrito: string;
+  fechaLabel: string;
+  fechaMs: number;
 }
 
 export interface ManagedEntity {

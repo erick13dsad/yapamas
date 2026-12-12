@@ -241,7 +241,7 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "business_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "endpoint": { "type": "string", "enum": ["/api/ia/analizar-foto", "/api/ia/explicar-donacion"] },
+        "endpoint": { "type": "string", "enum": ["/api/ia/analizar-foto", "/api/ia/explicar-donacion", "/api/ia/asistente"] },
         "modelo": { "type": "string", "minLength": 1, "maxLength": 60 },
         "estado": { "type": "string", "enum": ["SUCCESS", "ERROR", "FALLBACK_MANUAL"] },
         "tiene_audio": { "type": "boolean" },

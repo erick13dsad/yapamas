@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response } from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { type FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
 const GEMINI_MODEL = 'gemini-4-hydrogen';
@@ -344,7 +344,7 @@ interface FsQueryDoc {
 
 async function fsRunQuery(
   collectionId: string,
-  fieldFilter: { field: string; op: 'EQUAL'; value: unknown },
+  fieldFilter: { field: string; op: 'EQUAL' | 'IN'; value: unknown },
   pageLimit: number,
   idToken: string
 ): Promise<FsQueryDoc[]> {
@@ -2598,6 +2598,874 @@ async function startServer() {
       priorizacion: targetOrg,
       rankingOllas: rankedOrgs,
     });
+  });
+
+  // =========================================================================
+  // 5c. POST /api/ia/asistente
+  // Role-limited Gemini Function Calling assistant:
+  // - Reads roles ONLY from verified Firebase token + Firestore (never client input).
+  // - Proposes actions (reservation / publication draft); NEVER mutates DB without user confirmation.
+  // =========================================================================
+  type AssistantEffectiveRole = 'ciudadano' | 'empresa' | 'organizacion' | 'admin';
+
+  const ASSISTANT_TOOL_DECLARATIONS: Record<string, FunctionDeclaration> = {
+    buscar_publicaciones_venta: {
+      name: 'buscar_publicaciones_venta',
+      description:
+        'Busca publicaciones activas de VENTA recuperativa disponibles en Lima Metropolitana filtrando por distrito, categoría, precio máximo en soles o palabra clave.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          distrito: {
+            type: Type.STRING,
+            description: 'Distrito de Lima opcional (ej. Surquillo, Miraflores, Lince, Barranco).',
+          },
+          categoria: {
+            type: Type.STRING,
+            description: 'Categoría opcional: panaderia, frutas, comidas o lacteos.',
+          },
+          precio_max: {
+            type: Type.NUMBER,
+            description: 'Precio recuperativo máximo en soles peruanos (S/).',
+          },
+          texto: {
+            type: Type.STRING,
+            description: 'Palabra clave opcional del producto o comercio (ej. pan, empanadas, menú).',
+          },
+        },
+      },
+    },
+    proponer_reserva_venta: {
+      name: 'proponer_reserva_venta',
+      description:
+        'Prepara una PROPUESTA de reserva de una publicación de VENTA para que el ciudadano la confirme manualmente. Nunca reserva automáticamente.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          publication_id: {
+            type: Type.STRING,
+            description: 'ID exacto de la publicación de venta encontrada previamente.',
+          },
+          cantidad: {
+            type: Type.INTEGER,
+            description: 'Cantidad solicitada (entero >= 1).',
+          },
+        },
+        required: ['publication_id', 'cantidad'],
+      },
+    },
+    listar_donaciones_priorizadas: {
+      name: 'listar_donaciones_priorizadas',
+      description:
+        'Lista las donaciones solidarias activas ordenadas de forma 100% determinista (Haversine + distrito + beneficiarios + urgencia) para la olla común autenticada.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          categoria: {
+            type: Type.STRING,
+            description: 'Categoría opcional: panaderia, frutas, comidas o lacteos.',
+          },
+          distrito: {
+            type: Type.STRING,
+            description: 'Distrito opcional para filtrar.',
+          },
+        },
+      },
+    },
+    proponer_reserva_donacion: {
+      name: 'proponer_reserva_donacion',
+      description:
+        'Prepara una PROPUESTA de reserva de una DONACION solidaria para que el representante de la olla común la confirme manualmente. Nunca reserva automáticamente.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          publication_id: {
+            type: Type.STRING,
+            description: 'ID exacto de la publicación de donación encontrada previamente.',
+          },
+        },
+        required: ['publication_id'],
+      },
+    },
+    proponer_borrador_publicacion: {
+      name: 'proponer_borrador_publicacion',
+      description:
+        'Genera un BORRADOR estructurado de publicación de excedentes para que el comerciante lo revise y confirme antes de publicar. Nunca publica automáticamente.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          producto: { type: Type.STRING, description: 'Nombre claro del alimento o lote.' },
+          categoria: {
+            type: Type.STRING,
+            description: 'Categoría: panaderia, frutas, comidas o lacteos.',
+          },
+          modalidad: {
+            type: Type.STRING,
+            description: 'VENTA (descuento 30%-70%) o DONACION (S/ 0.00 para ollas comunes).',
+          },
+          cantidad_total: { type: Type.INTEGER, description: 'Cantidad total de unidades o kg.' },
+          unidad: { type: Type.STRING, description: 'Unidad (packs, porciones, bolsas, kg, cajas).' },
+          peso_unitario_g: { type: Type.INTEGER, description: 'Peso aproximado por unidad en gramos.' },
+          precio_original: { type: Type.NUMBER, description: 'Precio original referencial en S/.' },
+          precio_recuperativo: {
+            type: Type.NUMBER,
+            description: 'Precio sugerido en S/ (0 si es DONACION; 30%-70% descuento si es VENTA).',
+          },
+          recogida_desde: { type: Type.STRING, description: 'Hora inicio HH:MM (ej. 18:30).' },
+          recogida_hasta: { type: Type.STRING, description: 'Hora fin HH:MM (ej. 20:30).' },
+        },
+        required: ['producto', 'categoria', 'modalidad', 'cantidad_total', 'unidad'],
+      },
+    },
+    consultar_mis_publicaciones: {
+      name: 'consultar_mis_publicaciones',
+      description: 'Lista las publicaciones recientes del comercio autenticado y su stock disponible.',
+      parameters: { type: Type.OBJECT, properties: {} },
+    },
+    consultar_recogidas_pendientes: {
+      name: 'consultar_recogidas_pendientes',
+      description: 'Lista las reservas confirmadas pendientes de entrega en tienda para el comercio autenticado.',
+      parameters: { type: Type.OBJECT, properties: {} },
+    },
+    consultar_mis_reservas: {
+      name: 'consultar_mis_reservas',
+      description: 'Lista las reservas activas e históricas del usuario autenticado con sus códigos de recogida.',
+      parameters: { type: Type.OBJECT, properties: {} },
+    },
+    consultar_impacto_lima: {
+      name: 'consultar_impacto_lima',
+      description: 'Consulta las métricas reales acumuladas de impacto en Lima Metropolitana (kg rescatados, ahorro en S/, donaciones y distritos).',
+      parameters: { type: Type.OBJECT, properties: {} },
+    },
+    resumir_estado_plataforma: {
+      name: 'resumir_estado_plataforma',
+      description: 'Solo administrador: resume conteos reales de publicaciones activas, comercios, ollas comunes activas e impacto.',
+      parameters: { type: Type.OBJECT, properties: {} },
+    },
+  };
+
+  const ROLE_TOOL_ALLOWLIST: Record<AssistantEffectiveRole, string[]> = {
+    ciudadano: [
+      'buscar_publicaciones_venta',
+      'proponer_reserva_venta',
+      'consultar_mis_reservas',
+      'consultar_impacto_lima',
+    ],
+    empresa: [
+      'proponer_borrador_publicacion',
+      'consultar_mis_publicaciones',
+      'consultar_recogidas_pendientes',
+      'consultar_impacto_lima',
+    ],
+    organizacion: [
+      'listar_donaciones_priorizadas',
+      'proponer_reserva_donacion',
+      'consultar_mis_reservas',
+      'consultar_impacto_lima',
+    ],
+    admin: ['consultar_impacto_lima', 'resumir_estado_plataforma'],
+  };
+
+  app.post('/api/ia/asistente', async (req: Request, res: Response) => {
+    const startedAt = Date.now();
+    let authUser: VerifiedAuthUser;
+    try {
+      authUser = await extractVerifiedAuth(req);
+    } catch (err) {
+      const code = err instanceof Error && err.message === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'INVALID_TOKEN';
+      res.status(401).json({
+        ok: false,
+        errorCode: code,
+        error: code === 'AUTH_REQUIRED' ? 'Debes iniciar sesión para usar el asistente.' : 'Token inválido.',
+      });
+      return;
+    }
+
+    const access = await loadVerifiedUserAccess(authUser);
+    if (!access.exists || access.estado !== 'ACTIVO') {
+      res.status(403).json({
+        ok: false,
+        errorCode: 'ACCOUNT_INACTIVE',
+        error: 'Tu cuenta no se encuentra activa para usar el asistente.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 600) : '';
+    if (!message) {
+      res.status(400).json({ ok: false, error: 'Escribe una consulta para el asistente.' });
+      return;
+    }
+
+    // Server determines granted roles ONLY from Firestore/Admin check.
+    // An optional viewContext hint is strictly intersected with granted roles.
+    const grantedRoles: AssistantEffectiveRole[] = [...access.roles];
+    if (access.isAdmin && !grantedRoles.includes('admin')) {
+      grantedRoles.push('admin');
+    }
+    const requestedContext =
+      body.viewContext === 'ciudadano' ||
+      body.viewContext === 'empresa' ||
+      body.viewContext === 'organizacion' ||
+      body.viewContext === 'admin'
+        ? body.viewContext
+        : null;
+
+    const effectiveRole: AssistantEffectiveRole =
+      requestedContext && grantedRoles.includes(requestedContext)
+        ? requestedContext
+        : grantedRoles.includes('ciudadano')
+        ? 'ciudadano'
+        : grantedRoles[0] ?? 'ciudadano';
+
+    const allowedToolNames = new Set(ROLE_TOOL_ALLOWLIST[effectiveRole]);
+    const roleTools: FunctionDeclaration[] = ROLE_TOOL_ALLOWLIST[effectiveRole].map(
+      (name) => ASSISTANT_TOOL_DECLARATIONS[name]
+    );
+
+    const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
+    const sanitizedHistory = rawHistory
+      .filter(
+        (h): h is { role: 'user' | 'model'; text: string } =>
+          Boolean(h) &&
+          typeof h === 'object' &&
+          ((h as Record<string, unknown>).role === 'user' ||
+            (h as Record<string, unknown>).role === 'model') &&
+          typeof (h as Record<string, unknown>).text === 'string' &&
+          String((h as Record<string, unknown>).text).trim().length > 0
+      )
+      .map((h) => ({
+        role: h.role,
+        parts: [{ text: h.text.trim().slice(0, 500) }],
+      }));
+
+    const toolsUsed: string[] = [];
+    const matchedPublicationsMap = new Map<string, Record<string, unknown>>();
+    const proposedActions: Array<Record<string, unknown>> = [];
+
+    const serializePublicationCard = (
+      id: string,
+      d: Record<string, unknown>,
+      extra?: Record<string, unknown>
+    ) => {
+      const totalQty = Math.max(1, Number(d.cantidad_total ?? 1));
+      const reservedQty = Math.max(0, Number(d.cantidad_reservada ?? 0));
+      const deliveredQty = Math.max(0, Number(d.cantidad_entregada ?? 0));
+      const availableQty = Math.max(0, totalQty - reservedQty - deliveredQty);
+      const origPrice = Number(d.precio_original ?? 0);
+      const recPrice = Number(d.precio_recuperativo ?? 0);
+      const card = {
+        id,
+        title: String(d.producto || 'Excedente'),
+        businessName: String(d.business_name || 'Comercio Yapamas'),
+        district: String(d.district || 'Lima'),
+        address: String(d.address || ''),
+        category: String(d.categoria || 'panaderia'),
+        categoryLabel: String(d.categoria_label || 'Alimentos'),
+        mode: String(d.modalidad || 'VENTA'),
+        unit: String(d.unidad || 'unidades'),
+        availableQty,
+        totalQty,
+        unitWeightG: Math.max(10, Number(d.peso_unitario_g ?? 500)),
+        originalPrice: origPrice,
+        recuperativePrice: recPrice,
+        pickupWindow: `${String(d.recogida_desde || '18:00')}–${String(d.recogida_hasta || '20:30')}`,
+        imageUrl: String(d.foto_url || ''),
+        lat: Number(d.lat ?? -12.1118),
+        lng: Number(d.lng ?? -77.0125),
+        status: String(d.estado || 'AVAILABLE'),
+        ...extra,
+      };
+      matchedPublicationsMap.set(id, card);
+      return card;
+    };
+
+    const executeRoleTool = async (
+      name: string,
+      rawArgs: Record<string, unknown>
+    ): Promise<Record<string, unknown>> => {
+      if (!allowedToolNames.has(name)) {
+        return {
+          error: `Acción denegada: la función "${name}" no está habilitada para el rol "${effectiveRole}".`,
+        };
+      }
+
+      toolsUsed.push(name);
+
+      if (name === 'buscar_publicaciones_venta') {
+        const distritoFilter =
+          typeof rawArgs.distrito === 'string' ? normalizeSimpleText(rawArgs.distrito) : '';
+        const catFilter =
+          typeof rawArgs.categoria === 'string' ? normalizeSimpleText(rawArgs.categoria) : '';
+        const textFilter =
+          typeof rawArgs.texto === 'string' ? normalizeSimpleText(rawArgs.texto) : '';
+        const maxPrice =
+          typeof rawArgs.precio_max === 'number' && Number.isFinite(rawArgs.precio_max)
+            ? rawArgs.precio_max
+            : Infinity;
+
+        const pubDocs = await fsRunQuery(
+          'publications',
+          { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
+          50,
+          authUser.token
+        ).catch(() => []);
+
+        const filtered = pubDocs
+          .filter((docItem) => {
+            const d = docItem.data;
+            if (String(d.modalidad) !== 'VENTA') return false;
+            const avail =
+              Number(d.cantidad_total ?? 0) -
+              Number(d.cantidad_reservada ?? 0) -
+              Number(d.cantidad_entregada ?? 0);
+            if (avail <= 0) return false;
+            if (Number(d.precio_recuperativo ?? 0) > maxPrice) return false;
+            if (distritoFilter && !normalizeSimpleText(String(d.district || '')).includes(distritoFilter)) {
+              return false;
+            }
+            if (catFilter && normalizeSimpleText(String(d.categoria || '')) !== catFilter) {
+              return false;
+            }
+            if (textFilter) {
+              const hay = normalizeSimpleText(
+                `${String(d.producto || '')} ${String(d.business_name || '')} ${String(d.categoria_label || '')}`
+              );
+              if (!hay.includes(textFilter)) return false;
+            }
+            return true;
+          })
+          .slice(0, 6)
+          .map((docItem) => serializePublicationCard(docItem.id, docItem.data));
+
+        return {
+          total_encontradas: filtered.length,
+          publicaciones: filtered.map((c) => ({
+            publication_id: c.id,
+            producto: c.title,
+            comercio: c.businessName,
+            distrito: c.district,
+            precio_recuperativo: c.recuperativePrice,
+            precio_original: c.originalPrice,
+            disponibles: c.availableQty,
+            unidad: c.unit,
+            horario: c.pickupWindow,
+          })),
+        };
+      }
+
+      if (name === 'proponer_reserva_venta') {
+        const pubId = typeof rawArgs.publication_id === 'string' ? rawArgs.publication_id.trim() : '';
+        const qty = Math.max(1, Math.min(20, Math.round(Number(rawArgs.cantidad ?? 1))));
+        if (!pubId || !isValidDocId(pubId)) {
+          return { error: 'publication_id inválido.' };
+        }
+        const pubDoc = await fsGetDoc('publications', pubId, authUser.token).catch(() => null);
+        if (!pubDoc || String(pubDoc.modalidad) !== 'VENTA' || String(pubDoc.estado) !== 'AVAILABLE') {
+          return { error: 'La publicación de venta ya no está disponible.' };
+        }
+        const avail = Math.max(
+          0,
+          Number(pubDoc.cantidad_total ?? 0) -
+            Number(pubDoc.cantidad_reservada ?? 0) -
+            Number(pubDoc.cantidad_entregada ?? 0)
+        );
+        if (avail <= 0) {
+          return { error: 'No queda stock disponible para esta publicación.' };
+        }
+        const safeQty = Math.min(qty, avail);
+        const card = serializePublicationCard(pubId, pubDoc);
+        proposedActions.push({
+          kind: 'PROPOSE_RESERVATION',
+          modalidad: 'VENTA',
+          publicationId: pubId,
+          quantity: safeQty,
+          totalPrice: Number((card.recuperativePrice * safeQty).toFixed(2)),
+          item: card,
+        });
+        return {
+          estado: 'PROPUESTA_LISTA_PARA_CONFIRMACION_HUMANA',
+          mensaje: `Se generó la propuesta de reserva de ${safeQty} ${card.unit} de "${card.title}" por S/ ${(
+            card.recuperativePrice * safeQty
+          ).toFixed(2)}. El usuario debe pulsar "Confirmar reserva" para ejecutarla.`,
+        };
+      }
+
+      if (name === 'listar_donaciones_priorizadas') {
+        const myOrgDoc = await fsGetDoc('organizations', authUser.uid, authUser.token).catch(() => null);
+        if (!myOrgDoc || myOrgDoc.estado !== 'ACTIVO') {
+          return { error: 'Tu olla común no está activa en Firestore.' };
+        }
+        const catFilter =
+          typeof rawArgs.categoria === 'string' ? normalizeSimpleText(rawArgs.categoria) : '';
+        const distFilter =
+          typeof rawArgs.distrito === 'string' ? normalizeSimpleText(rawArgs.distrito) : '';
+
+        const pubDocs = await fsRunQuery(
+          'publications',
+          { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
+          50,
+          authUser.token
+        ).catch(() => []);
+
+        const ranked = pubDocs
+          .filter((docItem) => {
+            const d = docItem.data;
+            if (String(d.modalidad) !== 'DONACION') return false;
+            const avail =
+              Number(d.cantidad_total ?? 0) -
+              Number(d.cantidad_reservada ?? 0) -
+              Number(d.cantidad_entregada ?? 0);
+            if (avail <= 0) return false;
+            if (catFilter && normalizeSimpleText(String(d.categoria || '')) !== catFilter) return false;
+            if (distFilter && !normalizeSimpleText(String(d.district || '')).includes(distFilter)) {
+              return false;
+            }
+            return true;
+          })
+          .map((docItem) => {
+            const d = docItem.data;
+            const avail = Math.max(
+              1,
+              Number(d.cantidad_total ?? 1) -
+                Number(d.cantidad_reservada ?? 0) -
+                Number(d.cantidad_entregada ?? 0)
+            );
+            const pesoKg = Number(((avail * Math.max(10, Number(d.peso_unitario_g ?? 500))) / 1000).toFixed(2));
+            const score = scoreOrganizationForDonation({
+              pubLat: Number(d.lat ?? -12.1118),
+              pubLng: Number(d.lng ?? -77.0125),
+              pubDistrictNorm: normalizeSimpleText(String(d.district || 'Lima')),
+              recogidaHasta: String(d.recogida_hasta || '20:30'),
+              pesoTotalKg: pesoKg,
+              orgUid: authUser.uid,
+              orgData: myOrgDoc,
+            });
+            const card = serializePublicationCard(docItem.id, d, {
+              distanceKm: score.distance_km,
+              priorityScore: score.priority_score,
+              estimatedRations: score.raciones_deterministas,
+              ubicacionAproximada: score.ubicacion_aproximada,
+            });
+            return { card, score };
+          })
+          .sort((a, b) => {
+            if (b.score.priority_score !== a.score.priority_score) {
+              return b.score.priority_score - a.score.priority_score;
+            }
+            return a.score.distance_km - b.score.distance_km;
+          })
+          .slice(0, 5);
+
+        return {
+          olla_comun: String(myOrgDoc.nombre || 'Olla Común'),
+          ubicacion_aproximada: Boolean(myOrgDoc.ubicacion_aproximada ?? true),
+          total_disponibles: ranked.length,
+          donaciones: ranked.map(({ card, score }, idx) => ({
+            rank: idx + 1,
+            publication_id: card.id,
+            producto: card.title,
+            comercio: card.businessName,
+            distrito: card.district,
+            distancia_km: score.distance_km,
+            puntaje_determinista: score.priority_score,
+            raciones_referenciales: score.raciones_deterministas,
+            horario: card.pickupWindow,
+          })),
+        };
+      }
+
+      if (name === 'proponer_reserva_donacion') {
+        const pubId = typeof rawArgs.publication_id === 'string' ? rawArgs.publication_id.trim() : '';
+        if (!pubId || !isValidDocId(pubId)) {
+          return { error: 'publication_id inválido.' };
+        }
+        const pubDoc = await fsGetDoc('publications', pubId, authUser.token).catch(() => null);
+        if (!pubDoc || String(pubDoc.modalidad) !== 'DONACION' || String(pubDoc.estado) !== 'AVAILABLE') {
+          return { error: 'Esta donación ya no está disponible.' };
+        }
+        const card = serializePublicationCard(pubId, pubDoc);
+        if (card.availableQty <= 0) {
+          return { error: 'Esta donación ya fue reservada.' };
+        }
+        proposedActions.push({
+          kind: 'PROPOSE_RESERVATION',
+          modalidad: 'DONACION',
+          publicationId: pubId,
+          quantity: card.availableQty,
+          totalPrice: 0,
+          item: card,
+        });
+        return {
+          estado: 'PROPUESTA_LISTA_PARA_CONFIRMACION_HUMANA',
+          mensaje: `Se preparó la propuesta para reservar la donación "${card.title}" (${card.availableQty} ${card.unit}) de ${card.businessName}. El representante debe confirmarla manualmente.`,
+        };
+      }
+
+      if (name === 'proponer_borrador_publicacion') {
+        const producto =
+          typeof rawArgs.producto === 'string' && rawArgs.producto.trim()
+            ? rawArgs.producto.trim().slice(0, 120)
+            : 'Excedente del día';
+        const rawCat = typeof rawArgs.categoria === 'string' ? normalizeSimpleText(rawArgs.categoria) : 'panaderia';
+        const categoria =
+          rawCat === 'frutas' || rawCat === 'comidas' || rawCat === 'lacteos' ? rawCat : 'panaderia';
+        const modalidad =
+          typeof rawArgs.modalidad === 'string' && rawArgs.modalidad.toUpperCase() === 'DONACION'
+            ? 'DONACION'
+            : 'VENTA';
+        const cantidad_total = Math.max(1, Math.min(500, Math.round(Number(rawArgs.cantidad_total ?? 5))));
+        const unidad =
+          typeof rawArgs.unidad === 'string' && rawArgs.unidad.trim()
+            ? rawArgs.unidad.trim().slice(0, 24)
+            : modalidad === 'DONACION'
+            ? 'kg'
+            : 'packs';
+        const peso_unitario_g = Math.max(50, Math.min(20000, Math.round(Number(rawArgs.peso_unitario_g ?? 500))));
+        const precio_original = Number(
+          Math.max(2, Math.min(500, Number(rawArgs.precio_original ?? 16))).toFixed(2)
+        );
+
+        let precio_recuperativo = 0;
+        let descuento_pct = 100;
+        if (modalidad === 'VENTA') {
+          const minPrice = Number(Math.max(0.5, precio_original * 0.3).toFixed(2));
+          const maxPrice = Number(Math.max(minPrice, precio_original * 0.7).toFixed(2));
+          const rawSuggested = Number(rawArgs.precio_recuperativo ?? precio_original * 0.5);
+          precio_recuperativo = Number(clampNumber(rawSuggested, minPrice, maxPrice, precio_original * 0.5).toFixed(2));
+          descuento_pct = Math.round(((precio_original - precio_recuperativo) / precio_original) * 100);
+        }
+
+        const recogida_desde =
+          typeof rawArgs.recogida_desde === 'string' && /^\d{1,2}:\d{2}$/.test(rawArgs.recogida_desde.trim())
+            ? rawArgs.recogida_desde.trim()
+            : '18:30';
+        const recogida_hasta =
+          typeof rawArgs.recogida_hasta === 'string' && /^\d{1,2}:\d{2}$/.test(rawArgs.recogida_hasta.trim())
+            ? rawArgs.recogida_hasta.trim()
+            : '20:30';
+
+        const draft = {
+          producto,
+          categoria,
+          modalidad,
+          cantidad_total,
+          unidad,
+          peso_unitario_g,
+          precio_original,
+          precio_recuperativo,
+          descuento_pct,
+          recogida_desde,
+          recogida_hasta,
+        };
+
+        proposedActions.push({
+          kind: 'PROPOSE_DRAFT_PUBLICATION',
+          draft,
+        });
+
+        return {
+          estado: 'BORRADOR_LISTO_PARA_REVISION_HUMANA',
+          borrador: draft,
+          mensaje:
+            'Borrador preparado. El comerciante debe revisarlo y confirmar en el formulario antes de publicar.',
+        };
+      }
+
+      if (name === 'consultar_mis_publicaciones') {
+        const docs = await fsRunQuery(
+          'publications',
+          { field: 'owner_uid', op: 'EQUAL', value: authUser.uid },
+          20,
+          authUser.token
+        ).catch(() => []);
+        return {
+          total: docs.length,
+          publicaciones: docs.slice(0, 8).map((docItem) => {
+            const d = docItem.data;
+            const avail = Math.max(
+              0,
+              Number(d.cantidad_total ?? 0) -
+                Number(d.cantidad_reservada ?? 0) -
+                Number(d.cantidad_entregada ?? 0)
+            );
+            return {
+              id: docItem.id,
+              producto: String(d.producto || ''),
+              modalidad: String(d.modalidad || 'VENTA'),
+              estado: String(d.estado || 'AVAILABLE'),
+              disponibles: avail,
+              total: Number(d.cantidad_total ?? 0),
+              precio_recuperativo: Number(d.precio_recuperativo ?? 0),
+            };
+          }),
+        };
+      }
+
+      if (name === 'consultar_recogidas_pendientes') {
+        const docs = await fsRunQuery(
+          'reservations',
+          { field: 'owner_uid', op: 'EQUAL', value: authUser.uid },
+          25,
+          authUser.token
+        ).catch(() => []);
+        const pending = docs.filter((d) => String(d.data.estado) === 'CONFIRMED');
+        return {
+          pendientes: pending.length,
+          reservas: pending.slice(0, 8).map((docItem) => ({
+            codigo_recogida: String(docItem.data.codigo_recogida || ''),
+            producto: String(docItem.data.item_title || ''),
+            solicitante: String(docItem.data.solicitante_nombre || ''),
+            cantidad: Number(docItem.data.cantidad ?? 1),
+            modalidad: String(docItem.data.modalidad || 'VENTA'),
+            horario: String(docItem.data.pickup_window || ''),
+          })),
+        };
+      }
+
+      if (name === 'consultar_mis_reservas') {
+        const docs = await fsRunQuery(
+          'reservations',
+          { field: 'solicitante_uid', op: 'EQUAL', value: authUser.uid },
+          20,
+          authUser.token
+        ).catch(() => []);
+        return {
+          total: docs.length,
+          reservas: docs.slice(0, 8).map((docItem) => ({
+            codigo_recogida: String(docItem.data.codigo_recogida || ''),
+            producto: String(docItem.data.item_title || ''),
+            comercio: String(docItem.data.business_name || ''),
+            estado: String(docItem.data.estado || ''),
+            horario: String(docItem.data.pickup_window || ''),
+            total_soles: Number(docItem.data.precio_total ?? 0),
+          })),
+        };
+      }
+
+      if (name === 'consultar_impacto_lima') {
+        const [events, businesses] = await Promise.all([
+          fsRunQuery(
+            'impact_events',
+            { field: 'tipo', op: 'IN', value: ['VENTA', 'DONACION'] },
+            100,
+            authUser.token
+          ).catch(() => []),
+          fsRunQuery(
+            'public_businesses',
+            { field: 'estado', op: 'EQUAL', value: 'ACTIVO' },
+            100,
+            authUser.token
+          ).catch(() => []),
+        ]);
+        let kgTotal = 0;
+        let ahorroTotal = 0;
+        let donaciones = 0;
+        let raciones = 0;
+        const byDist = new Map<string, number>();
+        for (const ev of events) {
+          const kg = Number(ev.data.kg ?? 0);
+          kgTotal += kg;
+          ahorroTotal += Number(ev.data.ahorro ?? 0);
+          if (String(ev.data.tipo) === 'DONACION') {
+            donaciones += 1;
+            raciones += Number(ev.data.raciones_estimadas ?? 0);
+          }
+          const dist = String(ev.data.distrito || 'Lima');
+          byDist.set(dist, (byDist.get(dist) || 0) + kg);
+        }
+        return {
+          kg_rescatados: Number(kgTotal.toFixed(1)),
+          ahorro_ciudadano_soles: Number(ahorroTotal.toFixed(2)),
+          donaciones_entregadas: donaciones,
+          raciones_estimadas: raciones,
+          comercios_activos: businesses.length,
+          top_distritos: Array.from(byDist.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 4)
+            .map(([distrito, kg]) => ({ distrito, kg: Number(kg.toFixed(1)) })),
+        };
+      }
+
+      if (name === 'resumir_estado_plataforma') {
+        const [pubs, biz, orgs] = await Promise.all([
+          fsRunQuery(
+            'publications',
+            { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
+            100,
+            authUser.token
+          ).catch(() => []),
+          fsRunQuery(
+            'businesses',
+            { field: 'estado', op: 'EQUAL', value: 'ACTIVO' },
+            100,
+            authUser.token
+          ).catch(() => []),
+          fsRunQuery(
+            'organizations_directory',
+            { field: 'estado', op: 'EQUAL', value: 'ACTIVO' },
+            100,
+            authUser.token
+          ).catch(() => []),
+        ]);
+        const ventas = pubs.filter((p) => String(p.data.modalidad) === 'VENTA').length;
+        const donaciones = pubs.filter((p) => String(p.data.modalidad) === 'DONACION').length;
+        return {
+          publicaciones_venta_activas: ventas,
+          donaciones_activas: donaciones,
+          comercios_activos: biz.length,
+          ollas_comunes_activas: orgs.length,
+        };
+      }
+
+      return { error: `Herramienta desconocida: ${name}` };
+    };
+
+    const roleSystemPrompt: Record<AssistantEffectiveRole, string> = {
+      ciudadano:
+        'Eres el asistente de Yapamas (Lima, Perú) para un CIUDADANO. Solo puedes buscar publicaciones de VENTA, consultar sus reservas, consultar impacto y PROPONER una reserva de venta (nunca confirmar ni crear reservas automáticamente). No puedes publicar ni ver datos de otros usuarios.',
+      empresa:
+        'Eres el asistente de Yapamas (Lima, Perú) para una EMPRESA/comercio. Solo puedes PROPONER borradores de publicación (nunca publicar automáticamente), consultar sus propias publicaciones, sus recogidas pendientes y el impacto en Lima.',
+      organizacion:
+        'Eres el asistente de Yapamas (Lima, Perú) para una OLLA COMÚN (organización). Solo puedes listar donaciones priorizadas determinísticamente, PROPONER reservas de donación (nunca reservar automáticamente), consultar sus reservas y el impacto en Lima.',
+      admin:
+        'Eres el asistente de supervisión de Yapamas (Lima, Perú) para un ADMINISTRADOR. Solo puedes resumir métricas reales de impacto y estado general de la plataforma. Nunca modifiques roles ni datos.',
+    };
+
+    try {
+      const ai = getGeminiClient();
+      const contents: Array<Record<string, unknown>> = [
+        ...sanitizedHistory,
+        { role: 'user', parts: [{ text: message }] },
+      ];
+
+      let finalReply = '';
+      for (let round = 0; round < 2; round += 1) {
+        const aiRes = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: contents as never,
+          config: {
+            systemInstruction: `${roleSystemPrompt[effectiveRole]} Responde siempre en español de Perú, breve, claro y honesto. Usa las herramientas disponibles cuando necesites datos reales de Firestore y nunca inventes precios ni disponibilidad.`,
+            tools: [{ functionDeclarations: roleTools }],
+          },
+        });
+
+        const calls = aiRes.functionCalls;
+        const modelContent = aiRes.candidates?.[0]?.content;
+
+        if (!calls || calls.length === 0) {
+          finalReply = (aiRes.text ?? '').trim();
+          break;
+        }
+
+        if (modelContent) {
+          contents.push(modelContent as unknown as Record<string, unknown>);
+        }
+
+        const responseParts: Array<Record<string, unknown>> = [];
+        for (const fc of calls.slice(0, 4)) {
+          const callName = String(fc.name || '');
+          const callArgs =
+            fc.args && typeof fc.args === 'object' ? (fc.args as Record<string, unknown>) : {};
+          const toolOutput = await executeRoleTool(callName, callArgs);
+          responseParts.push({
+            functionResponse: {
+              ...(fc.id ? { id: fc.id } : {}),
+              name: callName,
+              response: toolOutput,
+            },
+          });
+        }
+
+        contents.push({
+          role: 'user',
+          parts: responseParts,
+        });
+
+        if (round === 1) {
+          const wrapRes = await ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: contents as never,
+            config: {
+              systemInstruction: `${roleSystemPrompt[effectiveRole]} Resume claramente los resultados obtenidos en español de Perú.`,
+            },
+          });
+          finalReply = (wrapRes.text ?? '').trim();
+        }
+      }
+
+      if (!finalReply) {
+        finalReply =
+          proposedActions.length > 0
+            ? 'Preparé esta propuesta con los datos actuales de Yapamas. Revísala y confírmala si deseas continuar.'
+            : 'Revisé los datos actuales de Yapamas. ¿Deseas refinar tu búsqueda o probar otra consulta?';
+      }
+
+      const latencyMs = Date.now() - startedAt;
+
+      // Best-effort audit log in ai_logs
+      try {
+        const logId = `ast_${crypto.randomBytes(6).toString('hex')}`;
+        await fsCommitWrites(
+          [
+            {
+              currentDocument: { exists: false },
+              update: {
+                name: fsDocName('ai_logs', logId),
+                fields: encodeFsFields({
+                  uid: authUser.uid,
+                  business_id: authUser.uid,
+                  endpoint: '/api/ia/asistente',
+                  modelo: GEMINI_MODEL,
+                  estado: 'SUCCESS',
+                  tiene_audio: false,
+                  items_detectados: matchedPublicationsMap.size + proposedActions.length,
+                  peso_total_estimado_kg: 0,
+                  latencia_ms: latencyMs,
+                  publicaciones_creadas: 0,
+                  error_mensaje: '',
+                }),
+              },
+              updateTransforms: [{ fieldPath: 'creado_en', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+          authUser.token
+        );
+      } catch (logErr) {
+        console.warn('[/api/ia/asistente] ai_logs write skipped:', logErr);
+      }
+
+      res.json({
+        ok: true,
+        model: GEMINI_MODEL,
+        latencyMs,
+        role: effectiveRole,
+        allowedTools: ROLE_TOOL_ALLOWLIST[effectiveRole],
+        toolsUsed: Array.from(new Set(toolsUsed)),
+        reply: finalReply,
+        proposedActions,
+        matchedItems: Array.from(matchedPublicationsMap.values()).slice(0, 4),
+      });
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      const rawMessage = err instanceof Error ? err.message : 'Error al contactar Gemini.';
+      const status =
+        rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429') ? 429 : 502;
+      const userFriendlyError = rawMessage.includes('GEMINI_API_KEY')
+        ? 'El asistente IA no tiene una clave GEMINI_API_KEY configurada en el servidor.'
+        : status === 429
+        ? 'Se alcanzó temporalmente el límite de consultas de Gemini. Intenta de nuevo en unos instantes.'
+        : 'No pudimos conectar con Gemini en este momento. Puedes continuar navegando directamente en Yapamas.';
+
+      console.error('[/api/ia/asistente] Gemini failure:', rawMessage);
+      res.status(status).json({
+        ok: false,
+        error: userFriendlyError,
+        errorCode: status === 429 ? 'QUOTA_EXHAUSTED' : 'GEMINI_ERROR',
+        latencyMs,
+      });
+    }
   });
 
   // =========================================================================

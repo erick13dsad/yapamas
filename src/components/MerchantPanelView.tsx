@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { IMAGES } from '../data/mockData';
 import { analyzeSurplusPhotoWithAI } from '../services/aiAnalysisClient';
+import type { AssistantPublicationDraft } from '../services/aiAssistantClient';
 import {
   explainDonationWithAI,
   type DonationExplanationResult,
@@ -33,6 +34,8 @@ interface MerchantPanelViewProps {
   pendingPickups: Reservation[];
   completedPickups: Reservation[];
   loading: boolean;
+  assistantDraft?: AssistantPublicationDraft | null;
+  onClearAssistantDraft?: () => void;
   onCreatePublication: (input: ManualPublicationInput) => Promise<void>;
   onSeedSamples: () => Promise<void>;
   onConfirmPickup: (reservationId: string, expectedCode?: string) => Promise<void>;
@@ -81,6 +84,8 @@ export function MerchantPanelView({
   pendingPickups,
   completedPickups,
   loading,
+  assistantDraft,
+  onClearAssistantDraft,
   onCreatePublication,
   onSeedSamples,
   onConfirmPickup,
@@ -160,6 +165,40 @@ export function MerchantPanelView({
       }
     };
   }, []);
+
+  // Pre-fill manual form when merchant confirms an AI Assistant proposed publication draft
+  useEffect(() => {
+    if (!assistantDraft) return;
+    const catMeta =
+      CATEGORY_OPTIONS.find((c) => c.value === assistantDraft.categoria) || CATEGORY_OPTIONS[0];
+    setPublisherMode('manual');
+    setAiResult(null);
+    setDraftItems([]);
+    setFallbackNotice(null);
+    setPublishError(null);
+    setProducto(assistantDraft.producto);
+    setCategoria(assistantDraft.categoria);
+    setModalidad(assistantDraft.modalidad);
+    setCantidadTotal(assistantDraft.cantidad_total);
+    setUnidad(assistantDraft.unidad);
+    setPesoUnitarioG(assistantDraft.peso_unitario_g);
+    setPrecioOriginal(assistantDraft.precio_original);
+    setPrecioRecuperativo(
+      assistantDraft.modalidad === 'DONACION' ? 0 : assistantDraft.precio_recuperativo
+    );
+    setRecogidaDesde(assistantDraft.recogida_desde);
+    setRecogidaHasta(assistantDraft.recogida_hasta);
+    if (!selectedImageFile) {
+      setPhotoUrl(catMeta.defaultImg);
+      setPhotoPreviewUrl(catMeta.defaultImg);
+      setActiveSampleId(null);
+    }
+    setPublishFeedback(
+      'Borrador cargado desde el Asistente IA. Revisa los datos y confirma para publicar.'
+    );
+    onClearAssistantDraft?.();
+    window.setTimeout(() => productInputRef.current?.focus(), 80);
+  }, [assistantDraft, onClearAssistantDraft, selectedImageFile]);
 
   const hasActiveDraft = draftItems.length > 0;
   const activeDraft = hasActiveDraft ? draftItems[activeDraftIdx] ?? draftItems[0] : null;
@@ -1534,11 +1573,26 @@ export function MerchantPanelView({
             aria-label="Publicaciones activas"
             className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md"
           >
-            <header className="flex items-center justify-between gap-gutter-sm">
-              <h2 className="font-headline text-title-lg text-on-surface">Tus publicaciones</h2>
-              <span className="font-code text-code-md text-on-surface-variant tabular-nums">
-                {activeOffers.length} registros
-              </span>
+            <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+              <div className="flex items-center gap-gutter-sm">
+                <h2 className="font-headline text-title-lg text-on-surface">Tus publicaciones</h2>
+                <span className="font-code text-code-md text-on-surface-variant tabular-nums">
+                  {activeOffers.length} registros
+                </span>
+              </div>
+              {activeOffers.length > 0 && (
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={() => void handleSeedClick()}
+                  className="min-h-[34px] px-gutter-sm rounded bg-surface text-primary font-label text-label-sm neu-raised-sm hover:brightness-95 disabled:opacity-60 inline-flex items-center gap-1"
+                >
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                    dataset
+                  </span>
+                  <span>{seeding ? 'Cargando...' : 'Cargar lote demo'}</span>
+                </button>
+              )}
             </header>
 
             {offerActionMsg && (

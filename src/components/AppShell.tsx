@@ -12,6 +12,7 @@ interface AppShellProps {
   onNavigate: (route: AppRoute) => void;
   onOpenLogin: () => void;
   onOpenNotifications: () => void;
+  onOpenAssistant?: () => void;
   onSelectViewRole: (role: UserRole) => void;
   onSignOut: () => Promise<void>;
   children: React.ReactNode;
@@ -35,6 +36,7 @@ export function AppShell({
   onNavigate,
   onOpenLogin,
   onOpenNotifications,
+  onOpenAssistant,
   onSelectViewRole,
   onSignOut,
   children,
@@ -140,12 +142,12 @@ export function AppShell({
     <div className="min-h-screen flex flex-col pb-24 md:pb-0">
       {/* Sticky Header */}
       <header className="sticky top-0 z-30 bg-surface border-b border-outline-variant">
-        <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin py-gutter-sm md:py-gutter-md flex items-center justify-between gap-gutter-md">
+        <div className="max-w-7xl mx-auto px-gutter-md md:px-page-margin py-gutter-sm md:py-gutter-md flex items-center justify-between gap-gutter-sm md:gap-gutter-md">
           {/* Brand */}
           <button
             type="button"
             onClick={() => onNavigate(navItems[0].id)}
-            className="flex items-center gap-gutter-sm md:gap-gutter-md text-left focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 rounded"
+            className="flex items-center gap-gutter-sm md:gap-gutter-md text-left min-w-0 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 rounded"
           >
             <div className="w-10 h-10 md:w-11 md:h-11 rounded bg-primary text-on-primary flex items-center justify-center neu-primary shrink-0">
               <span className="material-symbols-outlined text-title-lg md:text-headline-md" aria-hidden="true">
@@ -191,7 +193,7 @@ export function AppShell({
           </nav>
 
           {/* Right Status + Login CTA (Guest) OR User Menu (Signed-in) */}
-          <div className="flex items-center gap-gutter-sm md:gap-gutter-md relative shrink-0" ref={menuRef}>
+          <div className="flex items-center gap-gutter-xs sm:gap-gutter-sm relative shrink-0" ref={menuRef}>
             {!user ? (
               <button
                 type="button"
@@ -207,7 +209,7 @@ export function AppShell({
             ) : (
               <>
                 {activeViewRole === 'ciudadano' && (
-                  <div className="hidden sm:inline-flex min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-surface neu-raised-sm items-center gap-gutter-xs">
+                  <div className="hidden lg:inline-flex min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-surface neu-raised-sm items-center gap-gutter-xs">
                     <span className="material-symbols-outlined text-primary text-title-md" aria-hidden="true">
                       location_on
                     </span>
@@ -218,7 +220,7 @@ export function AppShell({
                 )}
 
                 {activeViewRole === 'empresa' && (
-                  <span className="hidden sm:inline-flex h-8 items-center gap-gutter-xs px-gutter-md rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm whitespace-nowrap">
+                  <span className="hidden lg:inline-flex h-8 items-center gap-gutter-xs px-gutter-md rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm whitespace-nowrap">
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       verified
                     </span>
@@ -227,13 +229,32 @@ export function AppShell({
                 )}
 
                 {activeViewRole === 'organizacion' && (
-                  <span className="inline-flex h-7 md:h-8 items-center gap-gutter-xs px-gutter-sm md:px-gutter-md rounded-full bg-success text-on-success font-label text-label-sm whitespace-nowrap">
+                  <span className="hidden lg:inline-flex h-8 items-center gap-gutter-xs px-gutter-md rounded-full bg-success text-on-success font-label text-label-sm whitespace-nowrap">
                     <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                       verified
                     </span>
-                    <span className="md:hidden">Validada</span>
-                    <span className="hidden md:inline">Validada · Padrón MIDIS</span>
+                    <span>Validada · Padrón MIDIS</span>
                   </span>
+                )}
+
+                {onOpenAssistant && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenAssistant();
+                    }}
+                    aria-label="Abrir asistente IA de Yapamas"
+                    className="min-w-[44px] h-11 px-gutter-xs xl:px-gutter-sm inline-flex items-center justify-center gap-gutter-xs rounded-full xl:rounded bg-surface text-primary neu-raised-sm hover:brightness-95 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
+                    title="Asistente IA (limitado por rol)"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      auto_awesome
+                    </span>
+                    <span className="hidden xl:inline font-label text-label-sm whitespace-nowrap">
+                      Asistente
+                    </span>
+                  </button>
                 )}
 
                 <button

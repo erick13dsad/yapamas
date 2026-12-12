@@ -2,6 +2,7 @@ import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
+import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { AppShell } from './components/AppShell';
 import { AuthViews } from './components/AuthViews';
 import { CitizenCatalogView } from './components/CitizenCatalogView';
@@ -13,6 +14,7 @@ import { ProfileView } from './components/ProfileView';
 import { PublicationDetailView } from './components/PublicationDetailView';
 import { ReservationsView } from './components/ReservationsView';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import type { AssistantPublicationDraft } from './services/aiAssistantClient';
 import { GMP_QUOTA_DOCS_URL } from './services/googleMapsClient';
 import { importMidisPadronInBatches } from './services/midisPadronImporter';
 import {
@@ -51,6 +53,7 @@ import {
   registerCitizenProfileInFirestore,
   releaseMidisCodeClaimInFirestore,
   reservePublicationTransaction,
+  seedDemoMidisOllasInFirestore,
   seedSamplePublicationsInFirestore,
   signInWithGoogle,
   signOutUser,
@@ -62,7 +65,9 @@ import type {
   AiLogRecord,
   AppNotification,
   AppRoute,
+  ImpactBreakdown,
   ImpactMetrics,
+  ImpactRecentEvent,
   ManagedEntity,
   MidisImportProgress,
   MidisPadronStats,
@@ -80,6 +85,13 @@ const EMPTY_IMPACT: ImpactMetrics = {
   potentialBeneficiaries: 0,
   estimatedRations: 0,
   participatingBusinesses: 0,
+};
+
+const EMPTY_BREAKDOWN: ImpactBreakdown = {
+  ventasCount: 0,
+  donacionesCount: 0,
+  kgVenta: 0,
+  kgDonacion: 0,
 };
 
 interface ParsedLocation {
@@ -228,7 +240,11 @@ export default function App() {
   const [impactByDistrict, setImpactByDistrict] = useState<
     Array<{ district: string; kg: number; ratio: number }>
   >([]);
+  const [impactBreakdown, setImpactBreakdown] = useState<ImpactBreakdown>(EMPTY_BREAKDOWN);
+  const [impactRecentEvents, setImpactRecentEvents] = useState<ImpactRecentEvent[]>([]);
+  const [impactError, setImpactError] = useState<string | null>(null);
   const [loadingImpact, setLoadingImpact] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   const [managedEntities, setManagedEntities] = useState<ManagedEntity[]>([]);
   const [loadingEntities, setLoadingEntities] = useState(false);
@@ -241,6 +257,10 @@ export default function App() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  // Role-scoped Gemini AI Assistant drawer & merchant draft handoff
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantDraft, setAssistantDraft] = useState<AssistantPublicationDraft | null>(null);
 
   // Map layers: public businesses & active organizations directory
   const [mapBusinesses, setMapBusinesses] = useState<MapBusinessPin[]>([]);
@@ -354,6 +374,8 @@ export default function App() {
         setAiLogs([]);
         setNotifications([]);
         setNotificationsOpen(false);
+        setAssistantOpen(false);
+        setAssistantDraft(null);
       }
     });
     return unsubscribe;
@@ -393,10 +415,14 @@ export default function App() {
           mapPublicationDocToSurplusItem(d.id, d.data(), refDistrict)
         );
         setPublicCatalogItems(mapped);
+        setCatalogError(null);
         setLoadingPublicCatalog(false);
       },
       (error) => {
         setLoadingPublicCatalog(false);
+        setCatalogError(
+          'No pudimos sincronizar el catálogo público en este momento. Verifica tu conexión e intenta recargar.'
+        );
         console.warn('Public catalog listener error:', error);
       }
     );
@@ -652,10 +678,19 @@ export default function App() {
   const refreshImpact = useCallback(async () => {
     if (!authReady || !firebaseUser || !profile) return;
     setLoadingImpact(true);
+    setImpactError(null);
     try {
       const res = await loadImpactSummary();
       setImpact(res.metrics);
       setImpactByDistrict(res.byDistrict);
+      setImpactBreakdown(res.breakdown);
+      setImpactRecentEvents(res.recentEvents);
+    } catch (err) {
+      setImpactError(
+        err instanceof Error
+          ? err.message
+          : 'No pudimos cargar las métricas de impacto desde Firestore.'
+      );
     } finally {
       setLoadingImpact(false);
     }
@@ -824,6 +859,20 @@ export default function App() {
     setResumedReserveDraft(null);
   }, []);
 
+  const handleClearAssistantDraft = useCallback(() => {
+    setAssistantDraft(null);
+  }, []);
+
+  const handleApplyMerchantDraft = useCallback(
+    (draft: AssistantPublicationDraft) => {
+      if (!profile || !profile.roles.includes('empresa')) return;
+      setAssistantDraft(draft);
+      setActiveViewRole('empresa');
+      navigateToPath('/comercio');
+    },
+    [profile, navigateToPath]
+  );
+
   // Auth & Firestore handlers
   const handleGoogleSignIn = async () => {
     setAuthError(null);
@@ -914,6 +963,16 @@ export default function App() {
     );
     void notifyReservationEventOnServer(reservation.id, 'CREATED');
     return reservation;
+  };
+
+  const handleConfirmProposedReservation = async (
+    item: SurplusItem,
+    quantity: number
+  ): Promise<Reservation> => {
+    if (item.mode === 'DONACION') {
+      return handleReserveDonation(item);
+    }
+    return handleConfirmReservation(item, quantity);
   };
 
   const handleConfirmPickup = async (reservationId: string, expectedCode?: string) => {
@@ -1041,6 +1100,12 @@ export default function App() {
     return summary;
   };
 
+  const handleSeedDemoMidisOllas = async () => {
+    const result = await seedDemoMidisOllasInFirestore();
+    await refreshPadronStats();
+    return result;
+  };
+
   const pendingMessage = useMemo(() => {
     if (!pendingAction) return null;
     if (pendingAction.type === 'reserve') {
@@ -1098,9 +1163,33 @@ export default function App() {
       onNavigate={handleNavigateRoute}
       onOpenLogin={handleOpenLogin}
       onOpenNotifications={() => setNotificationsOpen(true)}
+      onOpenAssistant={profile ? () => setAssistantOpen(true) : undefined}
       onSelectViewRole={handleSelectViewRole}
       onSignOut={handleSignOut}
     >
+      {catalogError && route === 'catalogo' && (
+        <div className="max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
+          <div
+            role="alert"
+            className="p-gutter-md rounded-md bg-surface neu-inset border border-danger flex flex-wrap items-center justify-between gap-gutter-sm"
+          >
+            <div className="flex items-center gap-gutter-sm min-w-0">
+              <span className="material-symbols-outlined text-danger text-title-lg shrink-0" aria-hidden="true">
+                wifi_off
+              </span>
+              <p className="font-body text-body-md text-on-surface">{catalogError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="min-h-[38px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary shrink-0"
+            >
+              Recargar
+            </button>
+          </div>
+        </div>
+      )}
+
       {gmpQuotaExceeded && (
         <div
           role="alert"
@@ -1216,7 +1305,12 @@ export default function App() {
         <ImpactView
           impact={impact}
           byDistrict={impactByDistrict}
+          breakdown={impactBreakdown}
+          recentEvents={impactRecentEvents}
           loading={loadingImpact}
+          error={impactError}
+          onRefresh={() => void refreshImpact()}
+          onNavigateToCatalog={() => handleNavigateRoute('catalogo')}
         />
       )}
 
@@ -1231,6 +1325,8 @@ export default function App() {
           pendingPickups={pendingPickups}
           completedPickups={completedPickups}
           loading={loadingMerchantPubs}
+          assistantDraft={assistantDraft}
+          onClearAssistantDraft={handleClearAssistantDraft}
           onCreatePublication={handleCreatePublication}
           onSeedSamples={handleSeedSamples}
           onConfirmPickup={handleConfirmPickup}
@@ -1269,6 +1365,7 @@ export default function App() {
           onLookupMidisCode={lookupMidisOllaByCode}
           onReleaseMidisCode={handleReleaseMidisCode}
           onMigrateUserRoles={handleMigrateUserRoles}
+          onSeedDemoMidisOllas={handleSeedDemoMidisOllas}
         />
       )}
 
@@ -1282,6 +1379,17 @@ export default function App() {
           onMarkRead={handleMarkNotificationRead}
           onMarkAllRead={handleMarkAllNotificationsRead}
           onSelectNotification={handleSelectNotification}
+        />
+      )}
+
+      {profile && (
+        <AiAssistantDrawer
+          open={assistantOpen}
+          role={activeViewRole}
+          onClose={() => setAssistantOpen(false)}
+          onConfirmProposedReservation={handleConfirmProposedReservation}
+          onOpenPublicationDetail={handleOpenDetail}
+          onApplyMerchantDraft={handleApplyMerchantDraft}
         />
       )}
     </AppShell>

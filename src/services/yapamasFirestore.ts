@@ -31,7 +31,9 @@ import type {
   AiLogRecord,
   FoodCategory,
   GrantedUserRole,
+  ImpactBreakdown,
   ImpactMetrics,
+  ImpactRecentEvent,
   ManagedEntity,
   MidisLookupResult,
   MidisOllaRecord,
@@ -826,18 +828,18 @@ export async function seedSamplePublicationsInFirestore(
       declaracion_conservacion: true,
     },
     {
-      producto: 'Empanadas Mixtas (6 u.)',
-      categoria: 'panaderia',
-      categoria_label: 'Panadería',
+      producto: 'Pack Yogurt Natural y Queso Fresco',
+      categoria: 'lacteos',
+      categoria_label: 'Lácteos',
       modalidad: 'VENTA',
-      unidad: 'cajas',
+      unidad: 'packs',
       cantidad_total: 5,
-      peso_unitario_g: 720,
+      peso_unitario_g: 750,
       precio_original: 24.0,
-      precio_recuperativo: 12.0,
-      recogida_desde: '19:30',
+      precio_recuperativo: 11.0,
+      recogida_desde: '19:00',
       recogida_hasta: '21:00',
-      foto_url: IMAGES.empanadasArtesanales,
+      foto_url: IMAGES.quesoYogurt,
       declaracion_conservacion: true,
     },
     {
@@ -1213,31 +1215,73 @@ export async function confirmPickupTransaction(
 export async function loadImpactSummary(): Promise<{
   metrics: ImpactMetrics;
   byDistrict: Array<{ district: string; kg: number; ratio: number }>;
+  breakdown: ImpactBreakdown;
+  recentEvents: ImpactRecentEvent[];
 }> {
   try {
     const [eventsSnap, bizSnap] = await Promise.all([
-      getDocs(query(collection(db, 'impact_events'), where('tipo', 'in', ['VENTA', 'DONACION']), limit(200))),
-      getDocs(query(collection(db, 'businesses'), where('estado', '==', 'ACTIVO'), limit(100))),
+      getDocs(
+        query(collection(db, 'impact_events'), where('tipo', 'in', ['VENTA', 'DONACION']), limit(200))
+      ),
+      getDocs(query(collection(db, 'public_businesses'), where('estado', '==', 'ACTIVO'), limit(100))),
     ]);
+
+    // Optionally read active validated ollas beneficiaries (readable by empresa & admin)
+    let directoryBeneficiaries = 0;
+    try {
+      const orgDirSnap = await getDocs(
+        query(collection(db, 'organizations_directory'), where('estado', '==', 'ACTIVO'), limit(100))
+      );
+      orgDirSnap.forEach((d) => {
+        directoryBeneficiaries += Math.max(0, Number(d.data().beneficiarios_padron || 0));
+      });
+    } catch {
+      // Citizens do not have list permission on organizations_directory; fallback below applies cleanly
+    }
 
     let kgRescued = 0;
     let citizenSavingsSoles = 0;
     let donationsDelivered = 0;
+    let ventasCount = 0;
+    let kgVenta = 0;
+    let kgDonacion = 0;
     let estimatedRations = 0;
     const districtMap = new Map<string, number>();
+    const recentEvents: ImpactRecentEvent[] = [];
 
     eventsSnap.forEach((d) => {
       const e = d.data();
       const kg = Number(e.kg || 0);
-      kgRescued += kg;
-      citizenSavingsSoles += Number(e.ahorro || 0);
-      if (e.tipo === 'DONACION') {
-        donationsDelivered += 1;
-        estimatedRations += Number(e.raciones_estimadas || 0);
-      }
+      const ahorro = Number(e.ahorro || 0);
+      const raciones = Number(e.raciones_estimadas || 0);
+      const tipo: 'VENTA' | 'DONACION' = e.tipo === 'DONACION' ? 'DONACION' : 'VENTA';
       const dist = String(e.distrito || 'Surquillo');
+      const fechaMs = e.fecha instanceof Timestamp ? e.fecha.toMillis() : 0;
+
+      kgRescued += kg;
+      citizenSavingsSoles += ahorro;
+      if (tipo === 'DONACION') {
+        donationsDelivered += 1;
+        kgDonacion += kg;
+        estimatedRations += raciones;
+      } else {
+        ventasCount += 1;
+        kgVenta += kg;
+      }
       districtMap.set(dist, (districtMap.get(dist) || 0) + kg);
+      recentEvents.push({
+        id: d.id,
+        tipo,
+        kg: Number(kg.toFixed(2)),
+        ahorro: Number(ahorro.toFixed(2)),
+        racionesEstimadas: raciones,
+        distrito: dist,
+        fechaLabel: formatFirestoreDate(e.fecha),
+        fechaMs,
+      });
     });
+
+    recentEvents.sort((a, b) => b.fechaMs - a.fechaMs);
 
     const maxKg = Math.max(1, ...Array.from(districtMap.values()));
     const byDistrict = Array.from(districtMap.entries())
@@ -1248,16 +1292,30 @@ export async function loadImpactSummary(): Promise<{
       }))
       .sort((a, b) => b.kg - a.kg);
 
+    const potentialBeneficiaries =
+      directoryBeneficiaries > 0
+        ? directoryBeneficiaries
+        : donationsDelivered > 0
+        ? donationsDelivered * 45
+        : 0;
+
     return {
       metrics: {
         kgRescued: Number(kgRescued.toFixed(1)),
         citizenSavingsSoles: Number(citizenSavingsSoles.toFixed(2)),
         donationsDelivered,
-        potentialBeneficiaries: donationsDelivered > 0 ? donationsDelivered * 45 : 0,
+        potentialBeneficiaries,
         estimatedRations,
         participatingBusinesses: bizSnap.size,
       },
       byDistrict,
+      breakdown: {
+        ventasCount,
+        donacionesCount: donationsDelivered,
+        kgVenta: Number(kgVenta.toFixed(1)),
+        kgDonacion: Number(kgDonacion.toFixed(1)),
+      },
+      recentEvents: recentEvents.slice(0, 8),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'impact_events');
@@ -1605,7 +1663,12 @@ export async function loadRecentAiLogs(isAdmin: boolean, uid: string): Promise<A
           id: d.id,
           uid: String(data.uid || ''),
           businessId: String(data.business_id || ''),
-          endpoint: '/api/ia/analizar-foto',
+          endpoint:
+            data.endpoint === '/api/ia/asistente'
+              ? '/api/ia/asistente'
+              : data.endpoint === '/api/ia/explicar-donacion'
+              ? '/api/ia/explicar-donacion'
+              : '/api/ia/analizar-foto',
           modelo: String(data.modelo || 'gemini-4-hydrogen'),
           estado:
             data.estado === 'SUCCESS'
@@ -1863,6 +1926,180 @@ export async function loadActiveOrganizationsDirectoryForMap(): Promise<MapOrgan
     return [];
   }
 }
+
+export interface DemoMidisSeedResult {
+  totalSeeded: number;
+  preservedClaims: number;
+  codes: string[];
+}
+
+const DEMO_LIMA_OLLAS: Array<{
+  codigo: string;
+  nombre: string;
+  direccion: string;
+  distrito: string;
+  ubigeo: string;
+  beneficiarios: number;
+  lat: number | null;
+  lng: number | null;
+  aproximada: boolean;
+}> = [
+  {
+    codigo: 'OC-LIM-001',
+    nombre: 'Olla Común Virgen del Carmen de Surquillo',
+    direccion: 'Jr. San Diego 318, Surquillo',
+    distrito: 'Surquillo',
+    ubigeo: '150141',
+    beneficiarios: 65,
+    lat: -12.1112,
+    lng: -77.0185,
+    aproximada: false,
+  },
+  {
+    codigo: 'OC-LIM-002',
+    nombre: 'Olla Común Vecinos Solidarios Miraflores',
+    direccion: 'Calle Cantuarias 245, Miraflores',
+    distrito: 'Miraflores',
+    ubigeo: '150122',
+    beneficiarios: 48,
+    lat: -12.1191,
+    lng: -77.0345,
+    aproximada: false,
+  },
+  {
+    codigo: 'OC-LIM-003',
+    nombre: 'Olla Común Nuevo Amanecer SJL',
+    direccion: 'Mz. B Lt. 14 A.H. Bayóvar, San Juan de Lurigancho',
+    distrito: 'San Juan de Lurigancho',
+    ubigeo: '150132',
+    beneficiarios: 95,
+    lat: null,
+    lng: null,
+    aproximada: true,
+  },
+  {
+    codigo: 'OC-LIM-004',
+    nombre: 'Olla Común Manos Unidas VES',
+    direccion: 'Sector 2 Grupo 15 Mz. F, Villa El Salvador',
+    distrito: 'Villa El Salvador',
+    ubigeo: '150142',
+    beneficiarios: 82,
+    lat: null,
+    lng: null,
+    aproximada: true,
+  },
+  {
+    codigo: 'OC-LIM-005',
+    nombre: 'Olla Común Corazón de Ate',
+    direccion: 'Av. Nicolás Ayllón 5120, Ate',
+    distrito: 'Ate',
+    ubigeo: '150103',
+    beneficiarios: 74,
+    lat: -12.0272,
+    lng: -76.9182,
+    aproximada: false,
+  },
+  {
+    codigo: 'OC-LIM-006',
+    nombre: 'Olla Común Esperanza de Comas',
+    direccion: 'Jr. Puno 410 Collique, Comas',
+    distrito: 'Comas',
+    ubigeo: '150110',
+    beneficiarios: 68,
+    lat: null,
+    lng: null,
+    aproximada: true,
+  },
+  {
+    codigo: 'OC-LIM-007',
+    nombre: 'Olla Común Santa Rosa de Lince',
+    direccion: 'Jr. Bernardo Alcedo 520, Lince',
+    distrito: 'Lince',
+    ubigeo: '150116',
+    beneficiarios: 52,
+    lat: -12.0842,
+    lng: -77.0361,
+    aproximada: false,
+  },
+  {
+    codigo: 'OC-LIM-008',
+    nombre: 'Olla Común Brisas de Chorrillos',
+    direccion: 'Av. Defensores del Morro 1820, Chorrillos',
+    distrito: 'Chorrillos',
+    ubigeo: '150108',
+    beneficiarios: 79,
+    lat: null,
+    lng: null,
+    aproximada: true,
+  },
+];
+
+/**
+ * Admin-only quick demo seed: populates 8 representative Lima Metropolitana ollas comunes
+ * (`OC-LIM-001`..`OC-LIM-008`) in `midis_ollas_padron`, mixing confirmed coordinates and
+ * approximate (null-coordinate) entries to test automatic geocoding and approximate map badges.
+ * Idempotently preserves existing claims if a code was already claimed.
+ */
+export async function seedDemoMidisOllasInFirestore(): Promise<DemoMidisSeedResult> {
+  const nowIso = new Date().toISOString();
+  const batch = writeBatch(db);
+  let preservedClaims = 0;
+
+  try {
+    for (const row of DEMO_LIMA_OLLAS) {
+      const refDoc = doc(db, 'midis_ollas_padron', row.codigo);
+      const existingSnap = await getDoc(refDoc);
+      const existing = existingSnap.exists() ? existingSnap.data() : null;
+      const reclaimedUid =
+        existing && typeof existing.reclamado_por_uid === 'string' && existing.reclamado_por_uid
+          ? existing.reclamado_por_uid
+          : null;
+      const reclaimedAt =
+        reclaimedUid && existing?.reclamado_en ? existing.reclamado_en : null;
+      const revokedByAdmin = Boolean(existing?.revocada_por_admin ?? false);
+      if (reclaimedUid) preservedClaims += 1;
+
+      const normalizeText = (v: string) =>
+        v
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+          .trim();
+
+      batch.set(refDoc, {
+        codigo_olla_comun: row.codigo,
+        nombre: row.nombre,
+        nombre_normalizado: normalizeText(row.nombre),
+        direccion: row.direccion,
+        departamento: 'LIMA',
+        provincia: 'LIMA',
+        distrito: row.distrito,
+        distrito_normalizado: normalizeText(row.distrito),
+        ubigeo: row.ubigeo,
+        estado: 'ACTIVO',
+        beneficiarios_padron: row.beneficiarios,
+        lat: row.lat,
+        lng: row.lng,
+        ubicacion_aproximada: row.aproximada,
+        fuente: 'DEMO_SEED_LIMA',
+        importado_en: nowIso,
+        reclamado_por_uid: reclaimedUid,
+        reclamado_en: reclaimedAt,
+        revocada_por_admin: revokedByAdmin,
+      });
+    }
+
+    await batch.commit();
+    return {
+      totalSeeded: DEMO_LIMA_OLLAS.length,
+      preservedClaims,
+      codes: DEMO_LIMA_OLLAS.map((o) => o.codigo),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'midis_ollas_padron');
+  }
+}
+
 
 
 
