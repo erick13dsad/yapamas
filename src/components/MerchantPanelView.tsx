@@ -1,10 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { IMAGES } from '../data/mockData';
+import { analyzeSurplusPhotoWithAI } from '../services/aiAnalysisClient';
 import {
   type ManualPublicationInput,
+  updateAiLogPublishedCount,
   uploadPublicationPhoto,
 } from '../services/yapamasFirestore';
 import type {
+  AiDetectedItemDraft,
+  AiPhotoAnalysisResult,
   FoodCategory,
   PublicationMode,
   Reservation,
@@ -15,6 +19,7 @@ import { ResilientImage } from './ResilientImage';
 
 interface MerchantPanelViewProps {
   user: UserProfile;
+  businessId?: string;
   activeOffers: SurplusItem[];
   pendingPickups: Reservation[];
   completedPickups: Reservation[];
@@ -24,6 +29,10 @@ interface MerchantPanelViewProps {
   onConfirmPickup: (reservationId: string, expectedCode?: string) => Promise<void>;
 }
 
+interface EditableDraftItem extends AiDetectedItemDraft {
+  published?: boolean;
+}
+
 const CATEGORY_OPTIONS: Array<{ value: FoodCategory; label: string; defaultImg: string }> = [
   { value: 'panaderia', label: 'Panadería', defaultImg: IMAGES.panFrances },
   { value: 'frutas', label: 'Frutas y Verduras', defaultImg: IMAGES.canastaFrutas },
@@ -31,8 +40,28 @@ const CATEGORY_OPTIONS: Array<{ value: FoodCategory; label: string; defaultImg: 
   { value: 'lacteos', label: 'Lácteos', defaultImg: IMAGES.quesoYogurt },
 ];
 
+const SAMPLE_PHOTOS: Array<{ id: string; label: string; url: string; category: FoodCategory }> = [
+  { id: 'pan', label: 'Foto: Pan', url: IMAGES.panExcedente, category: 'panaderia' },
+  { id: 'empanadas', label: 'Foto: Empanadas', url: IMAGES.empanadasArtesanales, category: 'panaderia' },
+  { id: 'frutas', label: 'Foto: Frutas', url: IMAGES.canastaFrutas, category: 'frutas' },
+];
+
+function computePriceBounds(originalPrice: number) {
+  const orig = Number.isFinite(originalPrice) && originalPrice > 0 ? originalPrice : 10;
+  const min = Math.round(Math.max(0.5, orig * 0.3) * 100) / 100; // 70% discount
+  const max = Math.round(Math.max(min, orig * 0.7) * 100) / 100; // 30% discount
+  return { min, max };
+}
+
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 export function MerchantPanelView({
   user,
+  businessId,
   activeOffers,
   pendingPickups,
   completedPickups,
@@ -41,6 +70,34 @@ export function MerchantPanelView({
   onSeedSamples,
   onConfirmPickup,
 }: MerchantPanelViewProps) {
+  const [publisherMode, setPublisherMode] = useState<'ai' | 'manual'>('ai');
+
+  // Photo state
+  const [photoUrl, setPhotoUrl] = useState<string>(IMAGES.panExcedente);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>(IMAGES.panExcedente);
+  const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null);
+  const [activeSampleId, setActiveSampleId] = useState<string | null>('pan');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoNote, setPhotoNote] = useState<string | null>(null);
+
+  // Audio input state (live mic recorder + audio file upload)
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [audioLabel, setAudioLabel] = useState<string | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [contextNote, setContextNote] = useState('');
+
+  // AI Draft state (multi-item)
+  const [analyzing, setAnalyzing] = useState(false);
+  const [aiResult, setAiResult] = useState<AiPhotoAnalysisResult | null>(null);
+  const [draftItems, setDraftItems] = useState<EditableDraftItem[]>([]);
+  const [activeDraftIdx, setActiveDraftIdx] = useState(0);
+  const [aiPublishedCount, setAiPublishedCount] = useState(0);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+
+  // Manual / active form fields
   const [producto, setProducto] = useState('');
   const [categoria, setCategoria] = useState<FoodCategory>('panaderia');
   const [cantidadTotal, setCantidadTotal] = useState(6);
@@ -53,10 +110,6 @@ export function MerchantPanelView({
   const [precioRecuperativo, setPrecioRecuperativo] = useState(8);
   const [sanitaryConfirmed, setSanitaryConfirmed] = useState(true);
 
-  const [photoUrl, setPhotoUrl] = useState<string>(IMAGES.panFrances);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [photoNote, setPhotoNote] = useState<string | null>(null);
-
   const [submitting, setSubmitting] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
@@ -68,13 +121,125 @@ export function MerchantPanelView({
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const audioFileInputRef = useRef<HTMLInputElement>(null);
+  const productInputRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordingTimerRef = useRef<number | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  // Cleanup media streams & object URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
+
+  const hasActiveDraft = draftItems.length > 0;
+  const activeDraft = hasActiveDraft ? draftItems[activeDraftIdx] ?? draftItems[0] : null;
+  const unpublishedDrafts = draftItems.filter((d) => !d.published);
+
+  // Sync form fields from a draft item
+  const loadDraftIntoForm = (draft: EditableDraftItem) => {
+    setProducto(draft.producto);
+    setCategoria(draft.categoria);
+    setCantidadTotal(draft.cantidad_estimada);
+    setUnidad(draft.unidad);
+    setPesoUnitarioG(draft.peso_unitario_g);
+    setRecogidaDesde(draft.recogida_desde);
+    setRecogidaHasta(draft.recogida_hasta);
+    setModalidad(draft.modalidad);
+    setPrecioOriginal(draft.precio_original_ref);
+    setPrecioRecuperativo(draft.precio_recuperativo_sugerido);
+  };
+
+  // Patch the currently selected AI draft item whenever the merchant edits a form field
+  const patchActiveDraft = (patch: Partial<EditableDraftItem>) => {
+    if (!hasActiveDraft) return;
+    setDraftItems((prev) =>
+      prev.map((item, idx) => {
+        if (idx !== activeDraftIdx) return item;
+        const next = { ...item, ...patch };
+        next.peso_total_estimado_kg = Number(
+          ((next.cantidad_estimada * next.peso_unitario_g) / 1000).toFixed(2)
+        );
+        const bounds = computePriceBounds(next.precio_original_ref);
+        next.precio_min_sugerido = bounds.min;
+        next.precio_max_sugerido = bounds.max;
+        next.descuento_sugerido_pct =
+          next.precio_original_ref > 0
+            ? Math.max(
+                0,
+                Math.min(
+                  100,
+                  Math.round(
+                    ((next.precio_original_ref - next.precio_recuperativo_sugerido) /
+                      next.precio_original_ref) *
+                      100
+                  )
+                )
+              )
+            : 0;
+        return next;
+      })
+    );
+  };
+
+  const handleSelectDraftTab = (index: number) => {
+    if (index < 0 || index >= draftItems.length) return;
+    setActiveDraftIdx(index);
+    loadDraftIntoForm(draftItems[index]);
+    setPublishError(null);
+  };
+
+  const handleRemoveDraftItem = (index: number) => {
+    setDraftItems((prev) => {
+      const next = prev.filter((_, idx) => idx !== index);
+      if (next.length === 0) {
+        setAiResult(null);
+        setActiveDraftIdx(0);
+      } else {
+        const nextIdx = Math.min(index, next.length - 1);
+        setActiveDraftIdx(nextIdx);
+        loadDraftIntoForm(next[nextIdx]);
+      }
+      return next;
+    });
+  };
+
+  const handleDiscardAllDrafts = () => {
+    setAiResult(null);
+    setDraftItems([]);
+    setActiveDraftIdx(0);
+    setAiPublishedCount(0);
+    setFallbackNotice(null);
+    setProducto('');
+  };
 
   const handleCategoryChange = (nextCat: FoodCategory) => {
-    setCategoria(nextCat);
     const meta = CATEGORY_OPTIONS.find((c) => c.value === nextCat);
-    if (meta && !photoNote) {
+    setCategoria(nextCat);
+    if (meta && !selectedImageFile && !activeSampleId) {
       setPhotoUrl(meta.defaultImg);
+      setPhotoPreviewUrl(meta.defaultImg);
     }
+    patchActiveDraft({
+      categoria: nextCat,
+      categoriaLabel: meta?.label || 'Alimentos',
+    });
+  };
+
+  const handleSelectSamplePhoto = (sample: (typeof SAMPLE_PHOTOS)[number]) => {
+    setActiveSampleId(sample.id);
+    setSelectedImageFile(null);
+    setPhotoUrl(sample.url);
+    setPhotoPreviewUrl(sample.url);
+    setPhotoNote(null);
+    setCategoria(sample.category);
+    setFallbackNotice(null);
   };
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -86,6 +251,12 @@ export function MerchantPanelView({
     }
 
     setPublishError(null);
+    setFallbackNotice(null);
+    setActiveSampleId(null);
+    setSelectedImageFile(file);
+    const localPreview = URL.createObjectURL(file);
+    setPhotoPreviewUrl(localPreview);
+
     setUploadingPhoto(true);
     setPhotoNote('Subiendo imagen a Firebase Storage...');
     try {
@@ -93,12 +264,181 @@ export function MerchantPanelView({
       setPhotoUrl(result.url);
       setPhotoNote(
         result.uploadedToStorage
-          ? 'Foto subida a Firebase Storage.'
-          : 'Se usó una imagen referencial de la categoría.'
+          ? 'Foto lista en Storage y preparada para Gemini Vision.'
+          : 'Foto cargada localmente para Gemini Vision (Storage usará imagen referencial).'
       );
     } finally {
       setUploadingPhoto(false);
     }
+  };
+
+  // --- Audio Recording & Upload ---
+  const stopAudioRecording = () => {
+    if (recordingTimerRef.current) {
+      window.clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    setIsRecording(false);
+  };
+
+  const startAudioRecording = async () => {
+    setAudioError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setAudioError('Tu navegador no admite grabación de micrófono. Puedes adjuntar un archivo de audio.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const supportedMime =
+        typeof MediaRecorder !== 'undefined'
+          ? preferredMimes.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
+
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = () => {
+        const finalMime = recorder.mimeType || supportedMime || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: finalMime });
+        if (blob.size > 0) {
+          if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+          setAudioBlob(blob);
+          setAudioPreviewUrl(URL.createObjectURL(blob));
+          setAudioLabel(`Nota de voz grabada (${Math.max(1, Math.round(blob.size / 1024))} KB)`);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setRecordingSeconds(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((prev) => {
+          if (prev >= 59) {
+            stopAudioRecording();
+            return 60;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch {
+      setAudioError(
+        'No pudimos acceder al micrófono. Revisa permisos o adjunta un archivo de audio.'
+      );
+      stopAudioRecording();
+    }
+  };
+
+  const handleAudioFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAudioError(null);
+    if (file.size > 6 * 1024 * 1024) {
+      setAudioError('El archivo de audio debe pesar menos de 6 MB.');
+      return;
+    }
+    if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+    setAudioBlob(file);
+    setAudioPreviewUrl(URL.createObjectURL(file));
+    setAudioLabel(`Audio adjunto: ${file.name.slice(0, 32)}`);
+  };
+
+  const handleClearAudio = () => {
+    if (isRecording) stopAudioRecording();
+    if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+    setAudioBlob(null);
+    setAudioPreviewUrl(null);
+    setAudioLabel(null);
+    setAudioError(null);
+    if (audioFileInputRef.current) audioFileInputRef.current.value = '';
+  };
+
+  // --- Gemini Multimodal Analysis ---
+  const handleAnalyzeWithGemini = async () => {
+    if (isRecording) {
+      stopAudioRecording();
+    }
+    setPublishError(null);
+    setPublishFeedback(null);
+    setFallbackNotice(null);
+    setAnalyzing(true);
+
+    try {
+      const result = await analyzeSurplusPhotoWithAI({
+        uid: user.uid,
+        businessId: businessId || user.uid,
+        businessName: user.comercioNombre || 'Comercio Yapamas',
+        businessRubro: user.comercioRuc || 'Alimentos',
+        district: user.distrito || 'Surquillo',
+        imageFile: selectedImageFile,
+        imageUrl: selectedImageFile ? undefined : photoPreviewUrl,
+        audioBlob,
+        contextNote,
+      });
+
+      if (!result.ok || !result.data || result.data.items.length === 0) {
+        const msg =
+          result.error ||
+          'No pudimos completar el análisis con Gemini. Usa el formulario manual para publicar.';
+        setFallbackNotice(msg);
+        setAiResult(null);
+        setDraftItems([]);
+        setPublisherMode('manual');
+        window.setTimeout(() => productInputRef.current?.focus(), 60);
+        return;
+      }
+
+      const editableItems: EditableDraftItem[] = result.data.items.map((item) => ({
+        ...item,
+        published: false,
+      }));
+      setAiResult(result.data);
+      setDraftItems(editableItems);
+      setActiveDraftIdx(0);
+      setAiPublishedCount(0);
+      loadDraftIntoForm(editableItems[0]);
+      setPublisherMode('ai');
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  // --- Publish Single Draft or Manual Form ---
+  const buildManualPayloadFromCurrentForm = (): ManualPublicationInput => {
+    const catMeta = CATEGORY_OPTIONS.find((c) => c.value === categoria) || CATEGORY_OPTIONS[0];
+    return {
+      producto: producto.trim(),
+      categoria,
+      categoria_label: catMeta.label,
+      modalidad,
+      unidad,
+      cantidad_total: Math.max(1, Math.floor(cantidadTotal)),
+      peso_unitario_g: Math.max(10, Math.floor(pesoUnitarioG)),
+      precio_original: modalidad === 'DONACION' ? Math.max(0, precioOriginal) : Math.max(1, precioOriginal),
+      precio_recuperativo: modalidad === 'DONACION' ? 0 : Math.max(0.5, precioRecuperativo),
+      recogida_desde: recogidaDesde,
+      recogida_hasta: recogidaHasta,
+      foto_url: photoUrl || catMeta.defaultImg,
+      declaracion_conservacion: true,
+    };
   };
 
   const handlePublishSubmit = async (e: React.FormEvent) => {
@@ -119,30 +459,116 @@ export function MerchantPanelView({
       return;
     }
 
-    const catMeta = CATEGORY_OPTIONS.find((c) => c.value === categoria) || CATEGORY_OPTIONS[0];
     setSubmitting(true);
     try {
-      await onCreatePublication({
-        producto: producto.trim(),
-        categoria,
-        categoria_label: catMeta.label,
-        modalidad,
-        unidad,
-        cantidad_total: Math.max(1, Math.floor(cantidadTotal)),
-        peso_unitario_g: Math.max(10, Math.floor(pesoUnitarioG)),
-        precio_original: modalidad === 'DONACION' ? Math.max(0, precioOriginal) : Math.max(1, precioOriginal),
-        precio_recuperativo: modalidad === 'DONACION' ? 0 : Math.max(0.5, precioRecuperativo),
-        recogida_desde: recogidaDesde,
-        recogida_hasta: recogidaHasta,
-        foto_url: photoUrl || catMeta.defaultImg,
-        declaracion_conservacion: true,
-      });
-      setProducto('');
-      setPhotoNote(null);
-      setPublishFeedback('Excedente publicado en Firestore correctamente.');
+      await onCreatePublication(buildManualPayloadFromCurrentForm());
+
+      if (hasActiveDraft && activeDraft) {
+        const nextPublished = aiPublishedCount + 1;
+        setAiPublishedCount(nextPublished);
+        if (aiResult?.logId) {
+          void updateAiLogPublishedCount(aiResult.logId, nextPublished);
+        }
+
+        const updatedDrafts = draftItems.map((d, idx) =>
+          idx === activeDraftIdx ? { ...d, published: true } : d
+        );
+        setDraftItems(updatedDrafts);
+
+        const nextUnpublishedIdx = updatedDrafts.findIndex((d) => !d.published);
+        if (nextUnpublishedIdx >= 0) {
+          setActiveDraftIdx(nextUnpublishedIdx);
+          loadDraftIntoForm(updatedDrafts[nextUnpublishedIdx]);
+          setPublishFeedback(
+            `Borrador "${producto.trim()}" publicado. Revisa el siguiente ítem detectado.`
+          );
+        } else {
+          setPublishFeedback(
+            `Todos los borradores revisados (${nextPublished}) fueron publicados en el catálogo.`
+          );
+        }
+      } else {
+        setProducto('');
+        setPhotoNote(null);
+        setPublishFeedback('Excedente publicado en Firestore correctamente.');
+      }
     } catch (err) {
       setPublishError(
         err instanceof Error ? err.message : 'No pudimos guardar la publicación en Firestore.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePublishAllDrafts = async () => {
+    if (unpublishedDrafts.length === 0) return;
+    setPublishFeedback(null);
+    setPublishError(null);
+
+    if (!sanitaryConfirmed) {
+      setPublishError('Debes confirmar la declaración de condiciones de conservación.');
+      return;
+    }
+
+    for (const item of unpublishedDrafts) {
+      if (!item.producto.trim()) {
+        setPublishError('Todos los borradores deben tener un nombre de producto.');
+        return;
+      }
+      if (item.modalidad === 'VENTA' && item.precio_recuperativo_sugerido > item.precio_original_ref) {
+        setPublishError(
+          `En "${item.producto}", el precio recuperativo no puede superar el precio original.`
+        );
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    let newlyPublished = 0;
+    try {
+      const updated = [...draftItems];
+      for (let idx = 0; idx < updated.length; idx += 1) {
+        const d = updated[idx];
+        if (d.published) continue;
+        const catMeta = CATEGORY_OPTIONS.find((c) => c.value === d.categoria) || CATEGORY_OPTIONS[0];
+        await onCreatePublication({
+          producto: d.producto.trim(),
+          categoria: d.categoria,
+          categoria_label: catMeta.label,
+          modalidad: d.modalidad,
+          unidad: d.unidad,
+          cantidad_total: Math.max(1, Math.floor(d.cantidad_estimada)),
+          peso_unitario_g: Math.max(10, Math.floor(d.peso_unitario_g)),
+          precio_original:
+            d.modalidad === 'DONACION'
+              ? Math.max(0, d.precio_original_ref)
+              : Math.max(1, d.precio_original_ref),
+          precio_recuperativo:
+            d.modalidad === 'DONACION' ? 0 : Math.max(0.5, d.precio_recuperativo_sugerido),
+          recogida_desde: d.recogida_desde,
+          recogida_hasta: d.recogida_hasta,
+          foto_url: photoUrl || catMeta.defaultImg,
+          declaracion_conservacion: true,
+        });
+        updated[idx] = { ...d, published: true };
+        newlyPublished += 1;
+      }
+
+      const totalPublished = aiPublishedCount + newlyPublished;
+      setAiPublishedCount(totalPublished);
+      setDraftItems(updated);
+      if (aiResult?.logId) {
+        void updateAiLogPublishedCount(aiResult.logId, totalPublished);
+      }
+      setPublishFeedback(
+        `Se publicaron ${newlyPublished} ${
+          newlyPublished === 1 ? 'borrador' : 'borradores'
+        } revisados en Firestore.`
+      );
+    } catch (err) {
+      setPublishError(
+        err instanceof Error ? err.message : 'No pudimos publicar todos los borradores.'
       );
     } finally {
       setSubmitting(false);
@@ -217,6 +643,16 @@ export function MerchantPanelView({
     ).toFixed(1)
   );
 
+  const currentTotalWeightKg = Number(((cantidadTotal * pesoUnitarioG) / 1000).toFixed(2));
+  const currentPriceBounds = computePriceBounds(precioOriginal);
+  const currentDiscountPct =
+    precioOriginal > 0
+      ? Math.max(0, Math.min(100, Math.round(((precioOriginal - precioRecuperativo) / precioOriginal) * 100)))
+      : 0;
+  const isPriceInsideRecommendedBand =
+    modalidad === 'DONACION' ||
+    (precioRecuperativo >= currentPriceBounds.min && precioRecuperativo <= currentPriceBounds.max);
+
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin py-gutter-md md:py-section flex flex-col gap-gutter-md md:gap-gutter-xl">
       {/* Top KPI Strip */}
@@ -226,11 +662,11 @@ export function MerchantPanelView({
       >
         <div className="lg:col-span-5 flex flex-col justify-center gap-gutter-xs">
           <h1 className="font-display text-display-lg-mobile md:text-display-lg text-on-surface text-balance">
-            Publica excedentes de tu comercio
+            Publica excedentes en segundos
           </h1>
           <p className="font-body text-body-md md:text-body-lg text-on-surface-variant text-pretty">
-            Registra tus alimentos disponibles en venta recuperativa o donación solidaria para
-            recogida directa en tienda.
+            Sube una foto o graba una nota de voz y Gemini genera un borrador editable con ítems,
+            peso estimado y precio sugerido (30%–70% de descuento).
           </p>
         </div>
 
@@ -269,83 +705,393 @@ export function MerchantPanelView({
 
       {/* Workspace Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg md:gap-gutter-xl items-start">
-        {/* Left Column (7 cols): Manual Surplus Publisher */}
+        {/* Left Column (7 cols): AI-Assisted & Manual Surplus Publisher */}
         <section
           id="publicar"
-          aria-label="Publicación manual de excedentes"
+          aria-label="Publicar excedente con Gemini AI o formulario manual"
           className="lg:col-span-7 p-gutter-md md:p-gutter-xl rounded-md bg-surface neu-raised flex flex-col gap-gutter-md md:gap-gutter-lg"
         >
           <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-title-lg md:text-headline-md text-on-surface">
-                Nueva publicación manual
+                {publisherMode === 'ai' ? 'Nueva publicación con IA' : 'Nueva publicación manual'}
               </h2>
               <p className="font-body text-body-md text-on-surface-variant">
-                Completa los datos del excedente y súbelo al catálogo en tiempo real.
+                {publisherMode === 'ai'
+                  ? 'Paso 1: Foto y audio opcional · Paso 2: Revisa el borrador y confirma'
+                  : 'Completa los datos directamente y publícalo en el catálogo en tiempo real.'}
               </p>
             </div>
-            <span className="h-7 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm">
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                storefront
-              </span>
-              <span>{user.comercioNombre || 'Mi Comercio'}</span>
-            </span>
+
+            <div className="flex items-center gap-gutter-xs">
+              <button
+                type="button"
+                onClick={() => setPublisherMode('ai')}
+                aria-pressed={publisherMode === 'ai'}
+                className={`h-8 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full font-label text-label-sm ${
+                  publisherMode === 'ai'
+                    ? 'bg-primary text-on-primary neu-primary'
+                    : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
+                }`}
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  auto_awesome
+                </span>
+                <span>Gemini Vision</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPublisherMode('manual')}
+                aria-pressed={publisherMode === 'manual'}
+                className={`h-8 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full font-label text-label-sm ${
+                  publisherMode === 'manual'
+                    ? 'bg-primary text-on-primary neu-primary'
+                    : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
+                }`}
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  edit_note
+                </span>
+                <span>Manual</span>
+              </button>
+            </div>
           </header>
 
-          {/* Photo Upload Row */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-gutter-md items-center">
-            <div className="md:col-span-5 rounded overflow-hidden neu-inset p-gutter-xs bg-surface">
-              <ResilientImage
-                src={photoUrl}
-                alt="Fotografía del excedente alimentario"
-                className="w-full h-36 md:h-40 object-cover rounded-sm"
-              />
-            </div>
-
-            <div className="md:col-span-7 flex flex-col gap-gutter-sm">
+          {/* Fallback notice when Gemini fails */}
+          {fallbackNotice && (
+            <div
+              role="alert"
+              className="p-gutter-md rounded bg-surface neu-inset border border-warning flex items-start gap-gutter-sm"
+            >
+              <span className="material-symbols-outlined text-warning text-title-lg shrink-0" aria-hidden="true">
+                warning
+              </span>
               <div className="flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-lg text-on-surface">
-                  Foto del producto (opcional)
+                <span className="font-title text-title-md text-on-surface">
+                  Formulario manual habilitado
                 </span>
-                <p className="font-body text-body-md text-on-surface-variant">
-                  Sube una foto real desde tu dispositivo (máx. 5 MB) o conserva la foto referencial
-                  de la categoría.
-                </p>
+                <p className="font-body text-body-md text-on-surface-variant">{fallbackNotice}</p>
               </div>
+            </div>
+          )}
+
+          {/* Photo + Audio Capture & AI Analysis Card */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-gutter-md items-stretch">
+            <div className="md:col-span-5 flex flex-col gap-gutter-sm">
+              <div className="relative rounded overflow-hidden neu-inset p-gutter-xs bg-surface">
+                <ResilientImage
+                  src={photoPreviewUrl}
+                  alt="Fotografía del excedente alimentario"
+                  className="w-full h-44 object-cover rounded-sm"
+                />
+              </div>
+
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
+                capture="environment"
                 onChange={(e) => void handlePhotoSelect(e)}
                 className="hidden"
               />
-              <div className="flex flex-wrap items-center gap-gutter-sm">
+
+              <div className="flex flex-wrap gap-gutter-xs">
                 <button
                   type="button"
-                  disabled={uploadingPhoto}
+                  disabled={uploadingPhoto || analyzing}
                   onClick={() => fileInputRef.current?.click()}
-                  className="min-h-[44px] px-gutter-md rounded bg-surface text-on-surface font-label text-label-sm neu-raised-sm inline-flex items-center gap-gutter-xs hover:text-primary disabled:opacity-60"
+                  className="flex-1 min-h-[40px] px-gutter-sm rounded bg-surface text-on-surface font-label text-label-sm neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary disabled:opacity-60"
                 >
                   <span className="material-symbols-outlined text-title-md text-primary" aria-hidden="true">
                     photo_camera
                   </span>
-                  <span>{uploadingPhoto ? 'Subiendo foto...' : 'Subir foto a Storage'}</span>
+                  <span>{uploadingPhoto ? 'Subiendo...' : 'Subir / tomar foto'}</span>
                 </button>
-                {photoNote && (
-                  <span className="font-body text-label-sm text-primary">{photoNote}</span>
-                )}
               </div>
+
+              {publisherMode === 'ai' && (
+                <div className="flex flex-wrap gap-gutter-xs">
+                  {SAMPLE_PHOTOS.map((sample) => {
+                    const active = activeSampleId === sample.id;
+                    return (
+                      <button
+                        key={sample.id}
+                        type="button"
+                        disabled={analyzing}
+                        onClick={() => handleSelectSamplePhoto(sample)}
+                        className={`min-h-[32px] px-gutter-sm rounded-full font-label text-label-sm ${
+                          active
+                            ? 'bg-primary text-on-primary neu-primary'
+                            : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
+                        }`}
+                      >
+                        {sample.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {photoNote && (
+                <span className="font-body text-label-sm text-primary">{photoNote}</span>
+              )}
+            </div>
+
+            {/* Right subcolumn: Voice input + AI summary or manual tip */}
+            <div className="md:col-span-7 flex flex-col justify-between gap-gutter-sm">
+              {publisherMode === 'ai' ? (
+                <>
+                  {/* Voice & Context Box */}
+                  <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm">
+                    <div className="flex items-center justify-between gap-gutter-xs">
+                      <span className="font-label text-label-sm text-primary">
+                        NOTA DE VOZ / CONTEXTO (OPCIONAL)
+                      </span>
+                      {isRecording && (
+                        <span className="font-code text-label-sm text-danger tabular-nums">
+                          ● REC {formatDuration(recordingSeconds)}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="font-body text-label-sm text-on-surface-variant">
+                      Dicta cantidades, precios o si deseas donar (ej. &ldquo;Tengo 12 panes y 6
+                      empanadas, recoger hasta las 9 pm&rdquo;).
+                    </p>
+
+                    <input
+                      ref={audioFileInputRef}
+                      type="file"
+                      accept="audio/*"
+                      onChange={handleAudioFileSelect}
+                      className="hidden"
+                    />
+
+                    <div className="flex flex-wrap items-center gap-gutter-xs">
+                      <button
+                        type="button"
+                        disabled={analyzing}
+                        onClick={() =>
+                          isRecording ? stopAudioRecording() : void startAudioRecording()
+                        }
+                        className={`min-h-[38px] px-gutter-sm rounded font-label text-label-sm inline-flex items-center gap-gutter-xs ${
+                          isRecording
+                            ? 'bg-danger text-on-danger neu-raised-sm'
+                            : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                          {isRecording ? 'stop_circle' : 'mic'}
+                        </span>
+                        <span>{isRecording ? 'Detener voz' : 'Grabar audio'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={analyzing || isRecording}
+                        onClick={() => audioFileInputRef.current?.click()}
+                        className="min-h-[38px] px-gutter-sm rounded bg-surface text-on-surface font-label text-label-sm neu-raised-sm inline-flex items-center gap-gutter-xs hover:text-primary disabled:opacity-60"
+                      >
+                        <span className="material-symbols-outlined text-title-md text-primary" aria-hidden="true">
+                          audio_file
+                        </span>
+                        <span>Subir audio</span>
+                      </button>
+
+                      {audioBlob && (
+                        <button
+                          type="button"
+                          onClick={handleClearAudio}
+                          className="min-h-[38px] px-gutter-sm rounded bg-surface text-danger font-label text-label-sm neu-raised-sm"
+                        >
+                          Quitar
+                        </button>
+                      )}
+                    </div>
+
+                    {audioLabel && audioPreviewUrl && (
+                      <div className="flex flex-col gap-gutter-xs pt-gutter-xs">
+                        <span className="font-label text-label-sm text-primary">{audioLabel}</span>
+                        <audio controls src={audioPreviewUrl} className="w-full h-9" />
+                      </div>
+                    )}
+
+                    {audioError && (
+                      <p className="font-body text-label-sm text-danger">{audioError}</p>
+                    )}
+
+                    <input
+                      type="text"
+                      value={contextNote}
+                      onChange={(e) => setContextNote(e.target.value)}
+                      maxLength={400}
+                      placeholder="Nota breve escrita (opcional): ej. 2 bandejas, venta o donación..."
+                      className="min-h-[38px] px-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border border-outline-variant/60 font-body text-label-sm focus:ring-2 focus:ring-primary"
+                    />
+                  </div>
+
+                  {/* Analyze Trigger */}
+                  <button
+                    type="button"
+                    disabled={analyzing || uploadingPhoto}
+                    onClick={() => void handleAnalyzeWithGemini()}
+                    className="w-full min-h-[46px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-lg neu-primary inline-flex items-center justify-center gap-gutter-xs hover:brightness-110 disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      auto_awesome
+                    </span>
+                    <span>
+                      {analyzing
+                        ? 'Analizando foto y audio con Gemini...'
+                        : audioBlob
+                        ? 'Analizar foto + audio (generar borrador)'
+                        : 'Analizar foto con Gemini (generar borrador)'}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col justify-center gap-gutter-xs h-full">
+                  <span className="font-label text-label-sm text-primary">MODO MANUAL ACTIVO</span>
+                  <p className="font-body text-body-md text-on-surface">
+                    Registra el producto, peso aproximado, precio recuperativo o donación solidaria
+                    directamente en el formulario.
+                  </p>
+                  <p className="font-body text-label-sm text-on-surface-variant">
+                    También puedes volver a <strong>Gemini Vision</strong> en cualquier momento para
+                    generar borradores desde una fotografía.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 
+          {/* AI Generated Draft Summary + Multi-Item Selector (Draft Only — Never Auto-Published) */}
+          {aiResult && hasActiveDraft && (
+            <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm border border-primary/25">
+              <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
+                <div className="flex items-center gap-gutter-xs flex-wrap">
+                  <span className="font-label text-label-sm text-primary">
+                    BORRADOR IA · {draftItems.length}{' '}
+                    {draftItems.length === 1 ? 'ÍTEM DETECTADO' : 'ÍTEMS DETECTADOS'}
+                  </span>
+                  <span className="font-code text-label-sm text-on-surface tabular-nums">
+                    ~
+                    {draftItems
+                      .reduce((sum, item) => sum + item.peso_total_estimado_kg, 0)
+                      .toFixed(2)}{' '}
+                    kg est.
+                  </span>
+                  {activeDraft && (
+                    <span className="font-code text-label-sm text-primary tabular-nums">
+                      {Math.round(activeDraft.confianza * 100)}% conf.
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleDiscardAllDrafts}
+                  className="font-label text-label-sm text-on-surface-variant hover:text-danger"
+                >
+                  Descartar borrador
+                </button>
+              </div>
+
+              <p className="font-body text-body-md text-on-surface">{aiResult.resumenGeneral}</p>
+
+              {aiResult.transcripcionAudio && (
+                <p className="font-body text-label-sm text-on-surface-variant italic">
+                  Audio transcrito: &ldquo;{aiResult.transcripcionAudio}&rdquo;
+                </p>
+              )}
+
+              <p className="font-body text-label-sm text-on-surface-variant">
+                La IA solo genera un borrador. Revisa cada ítem, ajusta peso o precio y pulsa
+                publicar para confirmar.
+              </p>
+
+              {/* Multi-item draft chips */}
+              <div className="flex flex-wrap gap-gutter-xs pt-gutter-xs">
+                {draftItems.map((draft, idx) => {
+                  const isSelected = idx === activeDraftIdx;
+                  return (
+                    <div
+                      key={draft.item_id}
+                      className={`inline-flex items-center rounded-full pl-gutter-sm pr-1 py-1 gap-gutter-xs ${
+                        isSelected
+                          ? 'bg-primary text-on-primary neu-primary'
+                          : draft.published
+                          ? 'bg-success text-on-success'
+                          : 'bg-surface text-on-surface neu-raised-sm'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDraftTab(idx)}
+                        className="font-label text-label-sm inline-flex items-center gap-gutter-xs"
+                      >
+                        <span>
+                          {idx + 1}. {draft.producto.slice(0, 26)}
+                          {draft.producto.length > 26 ? '…' : ''}
+                        </span>
+                        <span className="font-code opacity-90">
+                          ({draft.peso_total_estimado_kg} kg)
+                        </span>
+                        {draft.published ? (
+                          <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                            check_circle
+                          </span>
+                        ) : draft.requiere_revision ? (
+                          <span
+                            className="material-symbols-outlined text-label-lg text-warning"
+                            title="Requiere revisión del comerciante"
+                            aria-hidden="true"
+                          >
+                            priority_high
+                          </span>
+                        ) : null}
+                      </button>
+                      {!draft.published && draftItems.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Quitar ${draft.producto}`}
+                          onClick={() => handleRemoveDraftItem(idx)}
+                          className="w-6 h-6 rounded-full inline-flex items-center justify-center hover:bg-black/10"
+                        >
+                          <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                            close
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {activeDraft && (
+                <p className="font-body text-label-sm text-on-surface-variant">
+                  <strong>Observación IA:</strong> {activeDraft.observaciones}
+                  {activeDraft.fecha_vencimiento
+                    ? ` · Vencimiento detectado: ${activeDraft.fecha_vencimiento}`
+                    : ''}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Editable Draft / Manual Form */}
           <form onSubmit={(e) => void handlePublishSubmit(e)} className="flex flex-col gap-gutter-md">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-gutter-md">
               <label className="md:col-span-7 flex flex-col gap-gutter-xs">
                 <span className="font-label text-label-lg text-on-surface">Producto</span>
                 <input
+                  ref={productInputRef}
                   type="text"
                   value={producto}
-                  onChange={(e) => setProducto(e.target.value)}
+                  onChange={(e) => {
+                    setProducto(e.target.value);
+                    patchActiveDraft({ producto: e.target.value });
+                  }}
                   placeholder="Ej. Pack Pan Francés (12 u.)"
                   maxLength={140}
                   required
@@ -377,7 +1123,11 @@ export function MerchantPanelView({
                   min={1}
                   max={5000}
                   value={cantidadTotal}
-                  onChange={(e) => setCantidadTotal(Math.max(1, Number(e.target.value)))}
+                  onChange={(e) => {
+                    const val = Math.max(1, Number(e.target.value));
+                    setCantidadTotal(val);
+                    patchActiveDraft({ cantidad_estimada: val });
+                  }}
                   required
                   className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
                 />
@@ -387,7 +1137,10 @@ export function MerchantPanelView({
                 <span className="font-label text-label-lg text-on-surface">Unidad</span>
                 <select
                   value={unidad}
-                  onChange={(e) => setUnidad(e.target.value)}
+                  onChange={(e) => {
+                    setUnidad(e.target.value);
+                    patchActiveDraft({ unidad: e.target.value });
+                  }}
                   className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary"
                 >
                   <option value="packs">Packs</option>
@@ -400,14 +1153,23 @@ export function MerchantPanelView({
               </label>
 
               <label className="col-span-2 md:col-span-4 flex flex-col gap-gutter-xs">
-                <span className="font-label text-label-lg text-on-surface">Peso aprox. (g / u.)</span>
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  <span className="font-label text-label-lg text-on-surface">Peso (g / u.)</span>
+                  <span className="font-code text-label-sm text-primary tabular-nums">
+                    Total ~{currentTotalWeightKg} kg
+                  </span>
+                </div>
                 <input
                   type="number"
                   min={10}
                   max={50000}
                   step={10}
                   value={pesoUnitarioG}
-                  onChange={(e) => setPesoUnitarioG(Math.max(10, Number(e.target.value)))}
+                  onChange={(e) => {
+                    const val = Math.max(10, Number(e.target.value));
+                    setPesoUnitarioG(val);
+                    patchActiveDraft({ peso_unitario_g: val });
+                  }}
                   required
                   className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
                 />
@@ -420,7 +1182,10 @@ export function MerchantPanelView({
                 <input
                   type="time"
                   value={recogidaDesde}
-                  onChange={(e) => setRecogidaDesde(e.target.value)}
+                  onChange={(e) => {
+                    setRecogidaDesde(e.target.value);
+                    patchActiveDraft({ recogida_desde: e.target.value });
+                  }}
                   required
                   className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
                 />
@@ -430,7 +1195,10 @@ export function MerchantPanelView({
                 <input
                   type="time"
                   value={recogidaHasta}
-                  onChange={(e) => setRecogidaHasta(e.target.value)}
+                  onChange={(e) => {
+                    setRecogidaHasta(e.target.value);
+                    patchActiveDraft({ recogida_hasta: e.target.value });
+                  }}
                   required
                   className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
                 />
@@ -459,7 +1227,10 @@ export function MerchantPanelView({
                       key={opt.mode}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setModalidad(opt.mode)}
+                      onClick={() => {
+                        setModalidad(opt.mode);
+                        patchActiveDraft({ modalidad: opt.mode });
+                      }}
                       className={`min-h-[48px] px-gutter-md py-gutter-sm rounded font-label text-label-sm md:text-label-lg inline-flex items-center justify-center gap-gutter-xs ${
                         active
                           ? 'bg-primary text-on-primary neu-primary'
@@ -482,37 +1253,83 @@ export function MerchantPanelView({
             </div>
 
             {modalidad === 'VENTA' ? (
-              <div className="grid grid-cols-2 gap-gutter-md">
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-lg text-on-surface">
-                    Precio original (S/)
+              <div className="flex flex-col gap-gutter-xs">
+                <div className="grid grid-cols-2 gap-gutter-md">
+                  <label className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-lg text-on-surface">
+                      Precio original (S/)
+                    </span>
+                    <input
+                      type="number"
+                      step="0.50"
+                      min="1"
+                      max="5000"
+                      value={precioOriginal}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setPrecioOriginal(val);
+                        patchActiveDraft({ precio_original_ref: val });
+                      }}
+                      required
+                      className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-gutter-xs">
+                    <div className="flex items-center justify-between gap-gutter-xs">
+                      <span className="font-label text-label-lg text-on-surface">
+                        Precio recuperativo (S/)
+                      </span>
+                      <span
+                        className={`font-code text-label-sm tabular-nums ${
+                          isPriceInsideRecommendedBand ? 'text-primary' : 'text-warning'
+                        }`}
+                      >
+                        -{currentDiscountPct}%
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.50"
+                      min="0.50"
+                      max="5000"
+                      value={precioRecuperativo}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setPrecioRecuperativo(val);
+                        patchActiveDraft({ precio_recuperativo_sugerido: val });
+                      }}
+                      required
+                      className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
+                    />
+                  </label>
+                </div>
+
+                {/* Bounded 30%-70% discount guidance bar */}
+                <div className="flex flex-wrap items-center justify-between gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-surface neu-inset">
+                  <span className="font-body text-label-sm text-on-surface-variant">
+                    Precio sugerido acotado (30%–70% desc.):{' '}
+                    <strong className="font-code text-primary">
+                      S/ {currentPriceBounds.min.toFixed(2)} – S/ {currentPriceBounds.max.toFixed(2)}
+                    </strong>
                   </span>
-                  <input
-                    type="number"
-                    step="0.50"
-                    min="1"
-                    max="5000"
-                    value={precioOriginal}
-                    onChange={(e) => setPrecioOriginal(Number(e.target.value))}
-                    required
-                    className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
-                  />
-                </label>
-                <label className="flex flex-col gap-gutter-xs">
-                  <span className="font-label text-label-lg text-on-surface">
-                    Precio recuperativo (S/)
-                  </span>
-                  <input
-                    type="number"
-                    step="0.50"
-                    min="0.50"
-                    max="5000"
-                    value={precioRecuperativo}
-                    onChange={(e) => setPrecioRecuperativo(Number(e.target.value))}
-                    required
-                    className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary"
-                  />
-                </label>
+                  {!isPriceInsideRecommendedBand && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const mid = Math.round(precioOriginal * 0.5 * 100) / 100;
+                        const clamped = Math.min(
+                          currentPriceBounds.max,
+                          Math.max(currentPriceBounds.min, mid)
+                        );
+                        setPrecioRecuperativo(clamped);
+                        patchActiveDraft({ precio_recuperativo_sugerido: clamped });
+                      }}
+                      className="font-label text-label-sm text-primary underline"
+                    >
+                      Ajustar al rango
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="p-gutter-md rounded bg-surface neu-inset flex items-start gap-gutter-sm">
@@ -555,16 +1372,45 @@ export function MerchantPanelView({
               <span className="font-label text-label-lg text-primary" role="status">
                 {publishFeedback || ''}
               </span>
-              <button
-                type="submit"
-                disabled={submitting || uploadingPhoto}
-                className="w-full sm:w-auto min-h-[48px] px-gutter-xl py-gutter-sm inline-flex items-center justify-center gap-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
-              >
-                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                  publish
-                </span>
-                <span>{submitting ? 'Publicando...' : 'Publicar excedente'}</span>
-              </button>
+
+              <div className="flex flex-wrap items-center gap-gutter-sm w-full sm:w-auto justify-end">
+                {hasActiveDraft && unpublishedDrafts.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={submitting || uploadingPhoto}
+                    onClick={() => void handlePublishAllDrafts()}
+                    className="w-full sm:w-auto min-h-[48px] px-gutter-md py-gutter-sm inline-flex items-center justify-center gap-gutter-xs rounded bg-surface text-primary font-label text-label-lg neu-raised-sm hover:brightness-95 disabled:opacity-60"
+                  >
+                    <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                      done_all
+                    </span>
+                    <span>Publicar todos ({unpublishedDrafts.length})</span>
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={
+                    submitting ||
+                    uploadingPhoto ||
+                    Boolean(hasActiveDraft && activeDraft?.published)
+                  }
+                  className="w-full sm:w-auto min-h-[48px] px-gutter-xl py-gutter-sm inline-flex items-center justify-center gap-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                    publish
+                  </span>
+                  <span>
+                    {submitting
+                      ? 'Publicando...'
+                      : hasActiveDraft
+                      ? activeDraft?.published
+                        ? 'Ítem ya publicado'
+                        : 'Confirmar y publicar borrador'
+                      : 'Publicar excedente'}
+                  </span>
+                </button>
+              </div>
             </div>
           </form>
         </section>
@@ -716,8 +1562,8 @@ export function MerchantPanelView({
             ) : (
               <div className="flex flex-col gap-gutter-sm">
                 <p className="font-body text-body-md text-on-surface-variant">
-                  Aún no has publicado excedentes con esta cuenta. Usa el formulario o carga un lote
-                  inicial de prueba.
+                  Aún no has publicado excedentes con esta cuenta. Usa Gemini Vision, el formulario
+                  manual o carga un lote inicial de prueba.
                 </p>
                 <button
                   type="button"

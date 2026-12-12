@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CATEGORY_META, LIMA_DISTRICTS } from '../data/mockData';
 import type { FoodCategory, Reservation, SurplusItem } from '../types/yapamas';
 import { LimaMapView } from './LimaMapView';
@@ -7,16 +7,26 @@ import { ResilientImage } from './ResilientImage';
 interface CitizenCatalogViewProps {
   items: SurplusItem[];
   loading: boolean;
+  isAuthenticated: boolean;
   canSeedSamples?: boolean;
   onSeedSamples?: () => Promise<void>;
+  onOpenDetail: (item: SurplusItem) => void;
+  onRequireAuthForReserve: (item: SurplusItem, quantity: number) => void;
+  resumedReserveDraft?: { item: SurplusItem; quantity: number } | null;
+  onClearResumedReserveDraft?: () => void;
   onConfirmReservation: (item: SurplusItem, quantity: number) => Promise<Reservation>;
 }
 
 export function CitizenCatalogView({
   items,
   loading,
+  isAuthenticated,
   canSeedSamples,
   onSeedSamples,
+  onOpenDetail,
+  onRequireAuthForReserve,
+  resumedReserveDraft,
+  onClearResumedReserveDraft,
   onConfirmReservation,
 }: CitizenCatalogViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -34,9 +44,24 @@ export function CitizenCatalogView({
   const [confirmedReservation, setConfirmedReservation] = useState<Reservation | null>(null);
 
   const availableItems = useMemo(
-    () => items.filter((i) => i.mode === 'VENTA' && (i.status === 'AVAILABLE' || i.status === 'RESERVED')),
+    () => items.filter((i) => i.mode === 'VENTA' && i.status === 'AVAILABLE' && i.availableQty > 0),
     [items]
   );
+
+  // Resume pending reservation immediately after user logs in
+  useEffect(() => {
+    if (isAuthenticated && resumedReserveDraft) {
+      const liveMatch =
+        items.find((i) => i.id === resumedReserveDraft.item.id) || resumedReserveDraft.item;
+      setDraftItem(liveMatch);
+      setDraftQty(
+        Math.min(Math.max(1, resumedReserveDraft.quantity), Math.max(1, liveMatch.availableQty))
+      );
+      setReserveError(null);
+      setConfirmedReservation(null);
+      onClearResumedReserveDraft?.();
+    }
+  }, [isAuthenticated, resumedReserveDraft, items, onClearResumedReserveDraft]);
 
   const totalKgAvailable = useMemo(() => {
     const grams = availableItems.reduce((acc, item) => acc + item.availableQty * item.unitWeightG, 0);
@@ -67,6 +92,10 @@ export function CitizenCatalogView({
   }, [availableItems, searchQuery, priceLimit, selectedDistrict, activeCategory]);
 
   const openReserveModal = (item: SurplusItem) => {
+    if (!isAuthenticated) {
+      onRequireAuthForReserve(item, 1);
+      return;
+    }
     setDraftItem(item);
     setDraftQty(1);
     setReserveError(null);
@@ -303,42 +332,50 @@ export function CitizenCatalogView({
                 className="h-full p-gutter-md rounded-md bg-surface neu-raised flex flex-col justify-between gap-gutter-md"
               >
                 <div className="flex flex-col gap-gutter-md">
-                  <div className="relative rounded overflow-hidden">
-                    <ResilientImage
-                      src={item.imageUrl}
-                      alt={item.imageAlt}
-                      className="w-full h-44 md:h-48 object-cover"
-                    />
-                    <span
-                      role="status"
-                      className="absolute top-3 left-3 h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums"
-                    >
-                      -{item.discountPercent}%
-                    </span>
-                    <span
-                      role="status"
-                      className={`absolute top-3 right-3 h-7 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm ${
-                        soldOut
-                          ? 'bg-surface-variant text-on-surface-variant'
+                  <button
+                    type="button"
+                    onClick={() => onOpenDetail(item)}
+                    className="text-left flex flex-col gap-gutter-md focus-visible:outline-2 focus-visible:outline-primary rounded"
+                  >
+                    <div className="relative rounded overflow-hidden w-full">
+                      <ResilientImage
+                        src={item.imageUrl}
+                        alt={item.imageAlt}
+                        className="w-full h-44 md:h-48 object-cover"
+                      />
+                      <span
+                        role="status"
+                        className="absolute top-3 left-3 h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums"
+                      >
+                        -{item.discountPercent}%
+                      </span>
+                      <span
+                        role="status"
+                        className={`absolute top-3 right-3 h-7 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm ${
+                          soldOut
+                            ? 'bg-surface-variant text-on-surface-variant'
+                            : isLowStock
+                            ? 'bg-warning text-on-warning'
+                            : 'bg-success text-on-success'
+                        }`}
+                      >
+                        {soldOut
+                          ? 'Agotado'
                           : isLowStock
-                          ? 'bg-warning text-on-warning'
-                          : 'bg-success text-on-success'
-                      }`}
-                    >
-                      {soldOut
-                        ? 'Agotado'
-                        : isLowStock
-                        ? `Últimas ${item.availableQty} u.`
-                        : `${item.availableQty} disp.`}
-                    </span>
-                  </div>
+                          ? `Últimas ${item.availableQty} u.`
+                          : `${item.availableQty} disp.`}
+                      </span>
+                    </div>
 
-                  <header className="flex flex-col gap-gutter-xs">
-                    <h3 className="font-title text-title-lg text-on-surface">{item.title}</h3>
-                    <p className="font-body text-body-md text-on-surface-variant">
-                      {item.businessName} · {item.district} ({item.distanceKm} km)
-                    </p>
-                  </header>
+                    <header className="flex flex-col gap-gutter-xs">
+                      <h3 className="font-title text-title-lg text-on-surface hover:text-primary transition-colors">
+                        {item.title}
+                      </h3>
+                      <p className="font-body text-body-md text-on-surface-variant">
+                        {item.businessName} · {item.district} ({item.distanceKm} km)
+                      </p>
+                    </header>
+                  </button>
                 </div>
 
                 <div className="flex flex-col gap-gutter-md">

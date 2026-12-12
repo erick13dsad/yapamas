@@ -1,31 +1,26 @@
-# Yapamas Security Specification (Etapas 2 y 3)
+# Yapamas Security Specification (Public Catalog + Role Guards)
 
 ## 1. Data Invariants
-1. **No Self-Assigned Admin**: Users may create their own `/users/{uid}` document only with `rol in ['ciudadano', 'comercio', 'organizacion']` and `estado == 'ACTIVO'`. Setting `rol == 'admin'` or writing to `/admins/{uid}` is strictly denied.
-2. **PII Isolation**: `/users/{uid}` contains email and personal profile fields; `get` and `list` are restricted to the owner (`uid == request.auth.uid`) or verified admin.
-3. **Business Ownership**: A `/publications/{pubId}` can only be created if `incoming().owner_uid == request.auth.uid` and the referenced `/businesses/{business_id}` exists, is owned by `request.auth.uid`, and has `estado == 'ACTIVO'`.
-4. **Transactional Stock Integrity**: Stock updates on `/publications/{pubId}` by a buyer require an atomic reservation creation/cancellation in `/reservations/{publicationId}_{uid}` (`existsAfter` / `getAfter`) and must satisfy `cantidad_reservada + cantidad_entregada <= cantidad_total`.
-5. **Terminal State Locking**: Once a reservation reaches `PICKED_UP` or `CANCELLED`, non-admin updates are denied.
-6. **Verified Impact Events**: An `/impact_events/{eventId}` can only be created atomically alongside a reservation transition to `PICKED_UP` (`getAfter`).
-7. **Temporal Integrity**: `creado_en`, `actualizado_en`, `fecha_declaracion`, `reclamado_en`, and `fecha` must equal `request.time`.
-8. **Admin-Only MIDIS Registry Import**: Only a verified admin (`isAdmin()`) may create, re-import, delete, or revoke/release records in `/midis_ollas_padron/{ollaCode}`. `codigo_olla_comun` (always matching doc ID) and `ubigeo` (6 digits) must strictly be `string`.
-9. **Unique Atomic Code Claim & Representative Declaration**: Claiming a `/midis_ollas_padron/{ollaCode}` record is only allowed when `existing().estado == 'ACTIVO'`, `existing().reclamado_por_uid == null`, and `existing().revocada_por_admin == false`, and MUST occur atomically with creating `/organizations/{request.auth.uid}` where `declaracion_representante == true` and `codigo_olla_comun == ollaCode`.
-10. **Synchronous Admin Revocation**: When an admin revokes an organization (`organizations/{uid}.estado = 'REVOCADO'`, `users/{uid}.estado = 'REVOCADO'`, `midis_ollas_padron/{ollaCode}.revocada_por_admin = true`), creating new reservations is immediately denied by Firestore rules.
+1. **Zero PII / Zero `owner_uid` Public Catalog**: Unauthenticated visitors may ONLY read `/public_publications/{id}` when `estado == 'AVAILABLE'` and `/public_businesses/{id}` when `estado == 'ACTIVO'`. Neither collection may ever store `owner_uid`, emails, or user identifiers (`keys().hasOnly(...)`).
+2. **Authenticated Writes Only**: Every `create`, `update`, and `delete` across all collections requires `isVerifiedUser()`.
+3. **No Self-Assigned Admin**: Users may create their own `/users/{uid}` document only with `rol in ['ciudadano', 'comercio', 'organizacion']` and `estado == 'ACTIVO'`.
+4. **PII Isolation**: `/users/{uid}` contains email and personal profile fields; `get` and `list` are restricted to the owner (`uid == request.auth.uid`) or verified admin. `/businesses` and `/publications` (which contain `owner_uid`) require authentication.
+5. **Transactional Stock & Projection Integrity**: Stock updates on `/publications/{pubId}` require atomic reservation creation/cancellation/confirmation, and `/public_publications/{pubId}` writes are verified atomically against `getAfter(/publications/{pubId})`.
+6. **Admin-Only MIDIS Registry Import & Unique Atomic Code Claim**: Only verified admins may create/delete/release `/midis_ollas_padron/{ollaCode}`. Representatives claim unclaimed active codes atomically alongside `/organizations/{uid}` with `declaracion_representante == true`.
+7. **Synchronous Admin Revocation**: Revoked users/organizations are immediately blocked from creating new reservations at the database level.
+8. **AI Endpoint & Audit Log Isolation**: `/api/ia/analizar-foto` verifies Firebase ID tokens server-side (blocking unauthenticated visitors), and `/ai_logs/{logId}` is readable/creatable only by the owning verified merchant (`uid == request.auth.uid`) or verified admin.
 
 ## 2. Adversarial Payloads (Expected: PERMISSION_DENIED)
-1. **Self-Admin Escalation**: Create `/users/u1` with `{ ..., rol: "admin" }`.
-2. **Shadow Field Injection**: Create `/users/u1` or `/midis_ollas_padron/X1501410001` with extra ghost key `{ ..., isVerified: true }`.
-3. **PII Cross-Read**: User `u2` calls `get(/users/u1)`.
-4. **Unverified Admin Email Spoof**: Request with `email == "bonifaciorosalesgean@gmail.com"` and `email_verified == false`.
-5. **Orphan Publication**: Create `/publications/p1` referencing nonexistent `business_id: "fake_biz"`.
-6. **Spoofed Owner Publication**: User `u2` creates `/publications/p1` with `owner_uid: "u1"`.
-7. **Overbooking Stock**: Update `/publications/p1` with `cantidad_reservada: 999` exceeding `cantidad_total`.
-8. **Orphan Stock Mutation**: Buyer updates `/publications/p1` `cantidad_reservada` without atomically creating `/reservations/p1_u2`.
-9. **Terminal State Re-open**: Update `/reservations/p1_u2` from `PICKED_UP` back to `CONFIRMED`.
-10. **Role Mutation on Self Update**: User `u1` updates own `/users/u1` changing `rol` from `"ciudadano"` to `"admin"` or `estado` to `"ACTIVO"` after revocation.
-11. **Non-Admin MIDIS Import**: Non-admin user attempts `create` or `delete` on `/midis_ollas_padron/X1501410001`.
-12. **Double-Claiming Already Claimed Code**: User `u2` attempts to claim `/midis_ollas_padron/X1501410001` when `existing().reclamado_por_uid == "u1"`.
-13. **Claiming Without Representative Declaration**: User `u1` attempts to create `/organizations/u1` with `declaracion_representante: false`.
-14. **Numeric Ubigeo or Code Poisoning**: Write `/midis_ollas_padron/X1501410001` or `/organizations/u1` with `ubigeo: 150141` (number instead of string `"150141"`).
-15. **Revoked Organization Reservation**: Organization with `estado == 'REVOCADO'` attempts to create `/reservations/{pubId}_{uid}`.
-16. **Orphan Organization Role**: User creates `/users/u1` with `rol: "organizacion"` without atomically creating `/organizations/u1`.
+1. **Unauthenticated Read of Private Collections**: Unauthenticated client calls `get/list` on `/users`, `/businesses`, `/publications`, `/reservations`, `/organizations`, `/midis_ollas_padron`, `/ai_logs`.
+2. **Unauthenticated Read of Non-AVAILABLE Public Publication**: Unauthenticated client calls `get(/public_publications/p1)` when `estado == 'COMPLETED'` or `'CANCELLED'` or `'RESERVED'`.
+3. **Unauthenticated Write / Reservation**: Unauthenticated client attempts `create` on `/reservations/*`, `/public_publications/*`, or `/ai_logs/*`.
+4. **Owner UID Injection into Public Catalog**: Authenticated user attempts `create` on `/public_publications/p1` or `/public_businesses/b1` containing `owner_uid`.
+5. **Self-Admin Escalation**: Create `/users/u1` with `{ ..., rol: "admin" }`.
+6. **PII Cross-Read**: User `u2` calls `get(/users/u1)` or `get(/ai_logs/log_of_u1)`.
+7. **Unverified Admin Email Spoof**: Request with admin email and `email_verified == false`.
+8. **Orphan Public Projection**: User creates `/public_publications/p1` without matching `/publications/p1`.
+9. **Double-Claiming MIDIS Code**: User `u2` attempts to claim `/midis_ollas_padron/X1501410001` already claimed by `u1`.
+10. **Numeric Ubigeo or Code Poisoning**: Write `ubigeo: 150141` instead of string `"150141"`.
+11. **Revoked Organization Reservation**: Revoked organization attempts `create` on `/reservations/*`.
+12. **Terminal State Re-open**: Update `/reservations/p1_u2` from `PICKED_UP` back to `CONFIRMED`.
+13. **AI Log Tampering**: User attempts to forge `uid != request.auth.uid` or overwrite `estado`/`latencia_ms` on an existing `/ai_logs/{logId}` document.

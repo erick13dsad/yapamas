@@ -27,6 +27,7 @@ import {
   storage,
 } from '../firebase';
 import type {
+  AiLogRecord,
   FoodCategory,
   ImpactMetrics,
   ManagedEntity,
@@ -536,21 +537,38 @@ export async function registerUserProfileInFirestore(input: RegisterProfileInput
 
   if (input.rol === 'comercio') {
     const bizRef = doc(db, 'businesses', input.uid);
+    const pubBizRef = doc(db, 'public_businesses', input.uid);
+    const bizNombre = clampStr(input.comercioNombre || 'Mi Comercio Local', 120, 'Mi Comercio Local');
+    const bizRubro = clampStr(input.comercioRubro || 'Panadería', 80, 'Panadería');
+    const bizDistrito = clampStr(input.distrito, 80, 'Surquillo');
+    const bizDireccion = clampStr(
+      input.comercioDireccion || `Av. Principal 120, ${input.distrito}`,
+      200,
+      'Surquillo'
+    );
+
     batch.set(bizRef, {
       owner_uid: input.uid,
-      nombre: clampStr(input.comercioNombre || 'Mi Comercio Local', 120, 'Mi Comercio Local'),
-      rubro: clampStr(input.comercioRubro || 'Panadería', 80, 'Panadería'),
-      distrito: clampStr(input.distrito, 80, 'Surquillo'),
-      direccion: clampStr(
-        input.comercioDireccion || `Av. Principal 120, ${input.distrito}`,
-        200,
-        'Surquillo'
-      ),
+      nombre: bizNombre,
+      rubro: bizRubro,
+      distrito: bizDistrito,
+      direccion: bizDireccion,
       lat: coords.lat,
       lng: coords.lng,
       ubicacion_confirmada: true,
       estado: 'ACTIVO',
       creado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+
+    batch.set(pubBizRef, {
+      nombre: bizNombre,
+      rubro: bizRubro,
+      distrito: bizDistrito,
+      direccion: bizDireccion,
+      lat: coords.lat,
+      lng: coords.lng,
+      estado: 'ACTIVO',
       actualizado_en: serverTimestamp(),
     });
   }
@@ -575,14 +593,17 @@ export async function switchAdminActiveRole(
 
     if (nextRole === 'comercio') {
       const bizRef = doc(db, 'businesses', uid);
+      const pubBizRef = doc(db, 'public_businesses', uid);
       const bizSnap = await getDoc(bizRef);
       if (!bizSnap.exists()) {
         const coords = getDistrictCoords(currentProfile.distrito || 'Surquillo');
-        await setDoc(bizRef, {
+        const dist = currentProfile.distrito || 'Surquillo';
+        const batch = writeBatch(db);
+        batch.set(bizRef, {
           owner_uid: uid,
           nombre: 'Panadería El Trigal',
           rubro: 'Panadería',
-          distrito: currentProfile.distrito || 'Surquillo',
+          distrito: dist,
           direccion: 'Jr. Dante 420, Surquillo',
           lat: coords.lat,
           lng: coords.lng,
@@ -591,6 +612,17 @@ export async function switchAdminActiveRole(
           creado_en: serverTimestamp(),
           actualizado_en: serverTimestamp(),
         });
+        batch.set(pubBizRef, {
+          nombre: 'Panadería El Trigal',
+          rubro: 'Panadería',
+          distrito: dist,
+          direccion: 'Jr. Dante 420, Surquillo',
+          lat: coords.lat,
+          lng: coords.lng,
+          estado: 'ACTIVO',
+          actualizado_en: serverTimestamp(),
+        });
+        await batch.commit();
       }
     }
 
@@ -740,21 +772,128 @@ export function mapReservationDoc(docId: string, data: Record<string, unknown>):
   };
 }
 
+export async function getPublicPublicationById(
+  publicationId: string,
+  refDistrict = 'Surquillo'
+): Promise<SurplusItem | null> {
+  const cleanId = publicationId.trim();
+  if (!cleanId) return null;
+  try {
+    const pubSnap = await getDoc(doc(db, 'public_publications', cleanId));
+    if (pubSnap.exists()) {
+      const data = pubSnap.data();
+      if (data.estado === 'AVAILABLE') {
+        return mapPublicationDocToSurplusItem(pubSnap.id, data, refDistrict);
+      }
+    }
+    if (auth.currentUser) {
+      const authSnap = await getDoc(doc(db, 'publications', cleanId));
+      if (authSnap.exists()) {
+        return mapPublicationDocToSurplusItem(authSnap.id, authSnap.data(), refDistrict);
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirrors any pre-existing Etapa 2 publications & businesses into the
+ * PII-free `public_publications` and `public_businesses` collections so
+ * unauthenticated visitors immediately see AVAILABLE offers on "/".
+ */
+export async function syncPublicProjectionsForSignedInUser(
+  uid: string,
+  isAdmin: boolean
+): Promise<void> {
+  try {
+    const pubQuery = isAdmin
+      ? query(collection(db, 'publications'), where('estado', 'in', ['AVAILABLE', 'RESERVED']), limit(50))
+      : query(collection(db, 'publications'), where('owner_uid', '==', uid), limit(50));
+
+    const bizQuery = isAdmin
+      ? query(collection(db, 'businesses'), where('estado', '==', 'ACTIVO'), limit(50))
+      : query(collection(db, 'businesses'), where('owner_uid', '==', uid), limit(10));
+
+    const [pubsSnap, bizSnap] = await Promise.all([getDocs(pubQuery), getDocs(bizQuery)]);
+
+    const batch = writeBatch(db);
+    let pendingWrites = 0;
+
+    for (const bDoc of bizSnap.docs) {
+      const existingPubBiz = await getDoc(doc(db, 'public_businesses', bDoc.id));
+      if (!existingPubBiz.exists()) {
+        const b = bDoc.data();
+        batch.set(doc(db, 'public_businesses', bDoc.id), {
+          nombre: String(b.nombre),
+          rubro: String(b.rubro),
+          distrito: String(b.distrito),
+          direccion: String(b.direccion),
+          lat: Number(b.lat),
+          lng: Number(b.lng),
+          estado: b.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+          actualizado_en: serverTimestamp(),
+        });
+        pendingWrites += 1;
+      }
+    }
+
+    for (const pDoc of pubsSnap.docs) {
+      const existingPub = await getDoc(doc(db, 'public_publications', pDoc.id));
+      if (!existingPub.exists()) {
+        const p = pDoc.data();
+        batch.set(doc(db, 'public_publications', pDoc.id), {
+          business_id: String(p.business_id),
+          business_name: String(p.business_name),
+          district: String(p.district),
+          address: String(p.address),
+          lat: Number(p.lat),
+          lng: Number(p.lng),
+          producto: String(p.producto),
+          categoria: String(p.categoria),
+          categoria_label: String(p.categoria_label),
+          modalidad: p.modalidad === 'DONACION' ? 'DONACION' : 'VENTA',
+          unidad: String(p.unidad),
+          cantidad_total: Number(p.cantidad_total),
+          cantidad_reservada: Number(p.cantidad_reservada),
+          cantidad_entregada: Number(p.cantidad_entregada),
+          peso_unitario_g: Number(p.peso_unitario_g),
+          precio_original: Number(p.precio_original),
+          precio_recuperativo: Number(p.precio_recuperativo),
+          recogida_desde: String(p.recogida_desde),
+          recogida_hasta: String(p.recogida_hasta),
+          foto_url: String(p.foto_url || ''),
+          estado: String(p.estado || 'AVAILABLE'),
+          actualizado_en: serverTimestamp(),
+        });
+        pendingWrites += 1;
+      }
+    }
+
+    if (pendingWrites > 0) {
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn('Public catalog projection sync skipped:', err);
+  }
+}
+
 export async function createManualPublicationInFirestore(
   ownerUid: string,
   business: BusinessRecord,
   input: ManualPublicationInput
 ): Promise<string> {
   const pubRef = doc(collection(db, 'publications'));
+  const publicPubRef = doc(db, 'public_publications', pubRef.id);
   const orig = Math.max(0, Math.min(5000, Number(input.precio_original || 0)));
   const rec =
     input.modalidad === 'DONACION'
       ? 0
       : Math.max(0, Math.min(orig, Number(input.precio_recuperativo || 0)));
 
-  const payload = {
+  const commonPublicFields = {
     business_id: business.id,
-    owner_uid: ownerUid,
     business_name: clampStr(business.nombre, 120, 'Comercio'),
     district: clampStr(business.distrito, 80, 'Surquillo'),
     address: clampStr(business.direccion, 200, 'Lima'),
@@ -778,14 +917,21 @@ export async function createManualPublicationInFirestore(
       1000,
       DEFAULT_IMAGES_BY_CATEGORY[input.categoria]
     ),
-    declaracion_conservacion: true,
-    estado: 'AVAILABLE',
-    creado_en: serverTimestamp(),
+    estado: 'AVAILABLE' as const,
     actualizado_en: serverTimestamp(),
   };
 
+  const batch = writeBatch(db);
+  batch.set(pubRef, {
+    ...commonPublicFields,
+    owner_uid: ownerUid,
+    declaracion_conservacion: true,
+    creado_en: serverTimestamp(),
+  });
+  batch.set(publicPubRef, commonPublicFields);
+
   try {
-    await setDoc(pubRef, payload);
+    await batch.commit();
     return pubRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `publications/${pubRef.id}`);
@@ -890,11 +1036,22 @@ export async function seedSamplePublicationsInFirestore(
   ];
 
   const batch = writeBatch(db);
+  batch.set(doc(db, 'public_businesses', business.id), {
+    nombre: clampStr(business.nombre, 120, 'Panadería El Trigal'),
+    rubro: clampStr(business.rubro || 'Panadería', 80, 'Panadería'),
+    distrito: clampStr(business.distrito, 80, 'Surquillo'),
+    direccion: clampStr(business.direccion, 200, 'Jr. Dante 420, Surquillo'),
+    lat: business.lat,
+    lng: business.lng,
+    estado: business.estado,
+    actualizado_en: serverTimestamp(),
+  });
+
   for (const s of samples) {
     const refDoc = doc(collection(db, 'publications'));
-    batch.set(refDoc, {
+    const publicRefDoc = doc(db, 'public_publications', refDoc.id);
+    const commonPublic = {
       business_id: business.id,
-      owner_uid: ownerUid,
       business_name: clampStr(business.nombre, 120, 'Panadería El Trigal'),
       district: clampStr(business.distrito, 80, 'Surquillo'),
       address: clampStr(business.direccion, 200, 'Jr. Dante 420, Surquillo'),
@@ -914,11 +1071,17 @@ export async function seedSamplePublicationsInFirestore(
       recogida_desde: s.recogida_desde,
       recogida_hasta: s.recogida_hasta,
       foto_url: s.foto_url,
-      declaracion_conservacion: true,
-      estado: 'AVAILABLE',
-      creado_en: serverTimestamp(),
+      estado: 'AVAILABLE' as const,
       actualizado_en: serverTimestamp(),
+    };
+
+    batch.set(refDoc, {
+      ...commonPublic,
+      owner_uid: ownerUid,
+      declaracion_conservacion: true,
+      creado_en: serverTimestamp(),
     });
+    batch.set(publicRefDoc, commonPublic);
   }
 
   try {
@@ -934,19 +1097,27 @@ export async function reservePublicationTransaction(
   requestedQty: number,
   user: UserProfile
 ): Promise<Reservation> {
+  if (!auth.currentUser) {
+    throw new Error('Debes iniciar sesión para realizar una reserva.');
+  }
+
   const pubRef = doc(db, 'publications', publicationId);
+  const publicPubRef = doc(db, 'public_publications', publicationId);
   const resId = `${publicationId}_${user.uid}`;
   const resRef = doc(db, 'reservations', resId);
   const pickupCode = generatePickupCode();
 
   try {
     return await runTransaction(db, async (tx) => {
-      const pubSnap = await tx.get(pubRef);
+      const [pubSnap, publicPubSnap, existingRes] = await Promise.all([
+        tx.get(pubRef),
+        tx.get(publicPubRef),
+        tx.get(resRef),
+      ]);
       if (!pubSnap.exists()) {
         throw new Error('La publicación ya no existe.');
       }
 
-      const existingRes = await tx.get(resRef);
       if (existingRes.exists()) {
         throw new Error('Ya registraste una reserva para esta publicación (no se permiten duplicados).');
       }
@@ -1012,6 +1183,14 @@ export async function reservePublicationTransaction(
         actualizado_en: serverTimestamp(),
       });
 
+      if (publicPubSnap.exists()) {
+        tx.update(publicPubRef, {
+          cantidad_reservada: newReserved,
+          estado: nextStatus,
+          actualizado_en: serverTimestamp(),
+        });
+      }
+
       return {
         id: resId,
         itemId: publicationId,
@@ -1048,8 +1227,10 @@ export async function cancelReservationTransaction(reservationId: string): Promi
       const r = resSnap.data();
       if (r.estado !== 'CONFIRMED') throw new Error('Solo se pueden cancelar reservas activas.');
 
-      const pubRef = doc(db, 'publications', String(r.publication_id));
-      const pubSnap = await tx.get(pubRef);
+      const pubId = String(r.publication_id);
+      const pubRef = doc(db, 'publications', pubId);
+      const publicPubRef = doc(db, 'public_publications', pubId);
+      const [pubSnap, publicPubSnap] = await Promise.all([tx.get(pubRef), tx.get(publicPubRef)]);
       if (!pubSnap.exists()) throw new Error('Publicación asociada no encontrada.');
       const p = pubSnap.data();
 
@@ -1066,6 +1247,14 @@ export async function cancelReservationTransaction(reservationId: string): Promi
         estado: 'AVAILABLE',
         actualizado_en: serverTimestamp(),
       });
+
+      if (publicPubSnap.exists()) {
+        tx.update(publicPubRef, {
+          cantidad_reservada: newReserved,
+          estado: 'AVAILABLE',
+          actualizado_en: serverTimestamp(),
+        });
+      }
     });
   } catch (error) {
     if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
@@ -1097,8 +1286,10 @@ export async function confirmPickupTransaction(
         }
       }
 
-      const pubRef = doc(db, 'publications', String(r.publication_id));
-      const pubSnap = await tx.get(pubRef);
+      const pubId = String(r.publication_id);
+      const pubRef = doc(db, 'publications', pubId);
+      const publicPubRef = doc(db, 'public_publications', pubId);
+      const [pubSnap, publicPubSnap] = await Promise.all([tx.get(pubRef), tx.get(publicPubRef)]);
       if (!pubSnap.exists()) throw new Error('Publicación asociada no encontrada.');
       const p = pubSnap.data();
 
@@ -1135,9 +1326,18 @@ export async function confirmPickupTransaction(
         actualizado_en: serverTimestamp(),
       });
 
+      if (publicPubSnap.exists()) {
+        tx.update(publicPubRef, {
+          cantidad_reservada: newReserved,
+          cantidad_entregada: newDelivered,
+          estado: nextPubStatus,
+          actualizado_en: serverTimestamp(),
+        });
+      }
+
       tx.set(impactRef, {
         reservation_id: reservationId,
-        publication_id: String(r.publication_id),
+        publication_id: pubId,
         owner_uid: String(r.owner_uid),
         solicitante_uid: String(r.solicitante_uid),
         kg: weightKg,
@@ -1290,6 +1490,17 @@ export async function toggleManagedEntityStatusInFirestore(
       });
     }
 
+    if (colName === 'businesses') {
+      const pubBizRef = doc(db, 'public_businesses', docId);
+      const pubBizSnap = await getDoc(pubBizRef);
+      if (pubBizSnap.exists()) {
+        batch.update(pubBizRef, {
+          estado: nextStatus,
+          actualizado_en: serverTimestamp(),
+        });
+      }
+    }
+
     if (colName === 'organizations' && data.codigo_olla_comun) {
       const codigo = normalizeMidisCode(data.codigo_olla_comun);
       const padronRef = doc(db, 'midis_ollas_padron', codigo);
@@ -1358,3 +1569,106 @@ export async function releaseMidisCodeClaimInFirestore(
     handleFirestoreError(error, OperationType.UPDATE, `midis_ollas_padron/${codigo}`);
   }
 }
+
+export interface CreateAiLogInput {
+  uid: string;
+  businessId: string;
+  modelo: string;
+  estado: 'SUCCESS' | 'ERROR' | 'FALLBACK_MANUAL';
+  tieneAudio: boolean;
+  itemsDetectados: number;
+  pesoTotalEstimadoKg: number;
+  latenciaMs: number;
+  errorMensaje?: string;
+}
+
+export async function createAiLogInFirestore(input: CreateAiLogInput): Promise<string | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== input.uid) {
+    return null;
+  }
+
+  const logRef = doc(collection(db, 'ai_logs'));
+  try {
+    await setDoc(logRef, {
+      uid: input.uid,
+      business_id: clampStr(input.businessId || input.uid, 128, input.uid),
+      endpoint: '/api/ia/analizar-foto',
+      modelo: clampStr(input.modelo || 'gemini-4-hydrogen', 60, 'gemini-4-hydrogen'),
+      estado: input.estado,
+      tiene_audio: Boolean(input.tieneAudio),
+      items_detectados: Math.max(0, Math.min(20, Math.floor(Number(input.itemsDetectados || 0)))),
+      peso_total_estimado_kg: Number(
+        Math.max(0, Math.min(10000, Number(input.pesoTotalEstimadoKg || 0))).toFixed(2)
+      ),
+      latencia_ms: Math.max(0, Math.min(300000, Math.round(Number(input.latenciaMs || 0)))),
+      publicaciones_creadas: 0,
+      error_mensaje: clampStr(input.errorMensaje || '', 300, ''),
+      creado_en: serverTimestamp(),
+    });
+    return logRef.id;
+  } catch (err) {
+    console.warn('Could not persist ai_logs entry:', err);
+    return null;
+  }
+}
+
+export async function updateAiLogPublishedCount(
+  logId: string,
+  publishedCount: number
+): Promise<void> {
+  if (!logId || !auth.currentUser) return;
+  const safeCount = Math.max(0, Math.min(20, Math.floor(publishedCount)));
+  try {
+    await updateDoc(doc(db, 'ai_logs', logId), {
+      publicaciones_creadas: safeCount,
+    });
+  } catch (err) {
+    console.warn('Could not update ai_logs publicaciones_creadas:', err);
+  }
+}
+
+export async function loadRecentAiLogs(isAdmin: boolean, uid: string): Promise<AiLogRecord[]> {
+  if (!auth.currentUser) return [];
+  try {
+    const q = isAdmin
+      ? query(collection(db, 'ai_logs'), limit(25))
+      : query(collection(db, 'ai_logs'), where('uid', '==', uid), limit(20));
+
+    const snap = await getDocs(q);
+    const rows: Array<{ sortMs: number; record: AiLogRecord }> = [];
+
+    snap.forEach((d) => {
+      const data = d.data();
+      const ts = data.creado_en instanceof Timestamp ? data.creado_en.toMillis() : 0;
+      rows.push({
+        sortMs: ts,
+        record: {
+          id: d.id,
+          uid: String(data.uid || ''),
+          businessId: String(data.business_id || ''),
+          endpoint: '/api/ia/analizar-foto',
+          modelo: String(data.modelo || 'gemini-4-hydrogen'),
+          estado:
+            data.estado === 'SUCCESS'
+              ? 'SUCCESS'
+              : data.estado === 'FALLBACK_MANUAL'
+              ? 'FALLBACK_MANUAL'
+              : 'ERROR',
+          tieneAudio: Boolean(data.tiene_audio),
+          itemsDetectados: Number(data.items_detectados ?? 0),
+          pesoTotalEstimadoKg: Number(data.peso_total_estimado_kg ?? 0),
+          latenciaMs: Number(data.latencia_ms ?? 0),
+          publicacionesCreadas: Number(data.publicaciones_creadas ?? 0),
+          errorMensaje: String(data.error_mensaje || ''),
+          createdAt: formatFirestoreDate(data.creado_en),
+        },
+      });
+    });
+
+    rows.sort((a, b) => b.sortMs - a.sortMs);
+    return rows.map((r) => r.record);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'ai_logs');
+  }
+}
+

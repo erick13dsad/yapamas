@@ -18,7 +18,7 @@
     },
     "Business": {
       "title": "Business",
-      "description": "Establecimiento comercial registrado que publica excedentes de alimentos.",
+      "description": "Establecimiento comercial registrado (datos internos incluyendo owner_uid, solo lectura autenticada).",
       "type": "object",
       "properties": {
         "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -34,6 +34,22 @@
         "actualizado_en": { "type": "string", "format": "date-time" }
       },
       "required": ["owner_uid", "nombre", "rubro", "distrito", "direccion", "lat", "lng", "ubicacion_confirmada", "estado", "creado_en", "actualizado_en"]
+    },
+    "PublicBusiness": {
+      "title": "PublicBusiness",
+      "description": "Proyección pública de datos básicos de comercios activos (sin owner_uid ni PII).",
+      "type": "object",
+      "properties": {
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rubro": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "direccion": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nombre", "rubro", "distrito", "direccion", "lat", "lng", "estado", "actualizado_en"]
     },
     "Organization": {
       "title": "Organization",
@@ -101,7 +117,7 @@
     },
     "Publication": {
       "title": "Publication",
-      "description": "Excedente de alimento publicado por un comercio en modalidad venta recuperativa o donación solidaria.",
+      "description": "Excedente de alimento publicado por un comercio (incluye owner_uid para gestión interna y reservas).",
       "type": "object",
       "properties": {
         "business_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -131,6 +147,36 @@
         "actualizado_en": { "type": "string", "format": "date-time" }
       },
       "required": ["business_id", "owner_uid", "business_name", "district", "address", "lat", "lng", "producto", "categoria", "categoria_label", "modalidad", "unidad", "cantidad_total", "cantidad_reservada", "cantidad_entregada", "peso_unitario_g", "precio_original", "precio_recuperativo", "recogida_desde", "recogida_hasta", "foto_url", "declaracion_conservacion", "estado", "creado_en", "actualizado_en"]
+    },
+    "PublicPublication": {
+      "title": "PublicPublication",
+      "description": "Proyección pública del catálogo de publicaciones disponibles (sin owner_uid ni datos de usuarios). Lectura pública únicamente cuando estado == AVAILABLE.",
+      "type": "object",
+      "properties": {
+        "business_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "business_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "district": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "producto": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "categoria": { "type": "string", "enum": ["panaderia", "frutas", "comidas", "lacteos"] },
+        "categoria_label": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "modalidad": { "type": "string", "enum": ["VENTA", "DONACION"] },
+        "unidad": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "cantidad_total": { "type": "number" },
+        "cantidad_reservada": { "type": "number" },
+        "cantidad_entregada": { "type": "number" },
+        "peso_unitario_g": { "type": "number" },
+        "precio_original": { "type": "number" },
+        "precio_recuperativo": { "type": "number" },
+        "recogida_desde": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "recogida_hasta": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "foto_url": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "estado": { "type": "string", "enum": ["AVAILABLE", "RESERVED", "COMPLETED", "EXPIRED", "CANCELLED"] },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["business_id", "business_name", "district", "address", "lat", "lng", "producto", "categoria", "categoria_label", "modalidad", "unidad", "cantidad_total", "cantidad_reservada", "cantidad_entregada", "peso_unitario_g", "precio_original", "precio_recuperativo", "recogida_desde", "recogida_hasta", "foto_url", "estado", "actualizado_en"]
     },
     "Reservation": {
       "title": "Reservation",
@@ -179,6 +225,39 @@
       },
       "required": ["reservation_id", "publication_id", "owner_uid", "solicitante_uid", "kg", "ahorro", "raciones_estimadas", "tipo", "distrito", "fecha"]
     },
+    "AiLog": {
+      "title": "AiLog",
+      "description": "Registro estructurado de auditoría y latencia de cada análisis de excedentes con Gemini Vision/Audio.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "business_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "endpoint": { "type": "string", "enum": ["/api/ia/analizar-foto"] },
+        "modelo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "estado": { "type": "string", "enum": ["SUCCESS", "ERROR", "FALLBACK_MANUAL"] },
+        "tiene_audio": { "type": "boolean" },
+        "items_detectados": { "type": "number" },
+        "peso_total_estimado_kg": { "type": "number" },
+        "latencia_ms": { "type": "number" },
+        "publicaciones_creadas": { "type": "number" },
+        "error_mensaje": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "creado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "business_id",
+        "endpoint",
+        "modelo",
+        "estado",
+        "tiene_audio",
+        "items_detectados",
+        "peso_total_estimado_kg",
+        "latencia_ms",
+        "publicaciones_creadas",
+        "error_mensaje",
+        "creado_en"
+      ]
+    },
     "AdminMarker": {
       "title": "AdminMarker",
       "description": "Documento de rol administrador gestionado fuera del cliente.",
@@ -196,7 +275,11 @@
     },
     "/businesses/{businessId}": {
       "schema": { "$ref": "#/entities/Business" },
-      "description": "Comercios registrados en Lima Metropolitana."
+      "description": "Comercios registrados en Lima Metropolitana (incluye owner_uid, acceso autenticado)."
+    },
+    "/public_businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/PublicBusiness" },
+      "description": "Datos públicos básicos de comercios activos (nombre, distrito, dirección, lat, lng; sin owner_uid)."
     },
     "/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/Organization" },
@@ -208,7 +291,11 @@
     },
     "/publications/{publicationId}": {
       "schema": { "$ref": "#/entities/Publication" },
-      "description": "Publicaciones de excedentes alimentarios (venta recuperativa o donación)."
+      "description": "Publicaciones de excedentes alimentarios (acceso autenticado)."
+    },
+    "/public_publications/{publicationId}": {
+      "schema": { "$ref": "#/entities/PublicPublication" },
+      "description": "Proyección pública del catálogo (lectura pública únicamente para estado AVAILABLE, sin owner_uid)."
     },
     "/reservations/{reservationId}": {
       "schema": { "$ref": "#/entities/Reservation" },
@@ -217,6 +304,10 @@
     "/impact_events/{eventId}": {
       "schema": { "$ref": "#/entities/ImpactEvent" },
       "description": "Eventos de impacto generados al confirmar entregas."
+    },
+    "/ai_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AiLog" },
+      "description": "Auditoría de análisis de fotos y audio con Gemini (acceso restringido al dueño y administradores)."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

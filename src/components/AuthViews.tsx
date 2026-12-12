@@ -12,17 +12,21 @@ import { normalizeMidisText } from '../utils/midisSanitizer';
 interface AuthViewsProps {
   firebaseUser: FirebaseUser | null;
   authError: string | null;
+  pendingMessage?: string | null;
   onGoogleSignIn: () => Promise<void>;
   onCompleteRegistration: (input: RegisterProfileInput) => Promise<void>;
   onSignOut: () => Promise<void>;
+  onBackToCatalog: () => void;
 }
 
 export function AuthViews({
   firebaseUser,
   authError,
+  pendingMessage,
   onGoogleSignIn,
   onCompleteRegistration,
   onSignOut,
+  onBackToCatalog,
 }: AuthViewsProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -196,6 +200,12 @@ export function AuthViews({
             </div>
           </header>
 
+          {pendingMessage && (
+            <div className="p-gutter-sm rounded bg-surface neu-inset border border-primary/40">
+              <p className="font-label text-label-sm text-primary text-center">{pendingMessage}</p>
+            </div>
+          )}
+
           <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
             <p className="font-title text-title-md text-on-surface">
               Acceso seguro con tu cuenta Google
@@ -224,7 +234,14 @@ export function AuthViews({
             <span>{signingIn ? 'Conectando con Google...' : 'Continuar con Google'}</span>
           </button>
 
-          <footer className="text-center pt-gutter-xs">
+          <footer className="flex flex-col items-center gap-gutter-xs text-center pt-gutter-xs">
+            <button
+              type="button"
+              onClick={onBackToCatalog}
+              className="font-label text-label-sm text-primary hover:underline"
+            >
+              Volver al catálogo público
+            </button>
             <p className="font-body text-label-sm text-on-surface-variant">
               Recogida directa en el establecimiento (sin delivery) · ODS 2 y ODS 12
             </p>

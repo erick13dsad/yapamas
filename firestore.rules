@@ -70,6 +70,20 @@ service cloud.firestore {
         && data.actualizado_en is timestamp;
     }
 
+    // Strict public projection of Business: NEVER contains owner_uid, email, or user PII
+    function isValidPublicBusiness(data) {
+      return data.keys().hasAll(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'estado', 'actualizado_en'])
+        && data.keys().hasOnly(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'estado', 'actualizado_en'])
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.rubro is string && data.rubro.size() >= 1 && data.rubro.size() <= 80
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 200
+        && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
+        && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
+        && data.actualizado_en is timestamp;
+    }
+
     function isValidOrganization(data) {
       return data.keys().hasAll(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
         && data.keys().hasOnly(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
@@ -170,6 +184,48 @@ service cloud.firestore {
         && data.actualizado_en is timestamp;
     }
 
+    // Strict public projection of Publication: NEVER contains owner_uid, email, or user PII
+    function isValidPublicPublication(data) {
+      return data.keys().hasAll([
+          'business_id', 'business_name', 'district', 'address', 'lat', 'lng',
+          'producto', 'categoria', 'categoria_label', 'modalidad', 'unidad',
+          'cantidad_total', 'cantidad_reservada', 'cantidad_entregada', 'peso_unitario_g',
+          'precio_original', 'precio_recuperativo', 'recogida_desde', 'recogida_hasta',
+          'foto_url', 'estado', 'actualizado_en'
+        ])
+        && data.keys().hasOnly([
+          'business_id', 'business_name', 'district', 'address', 'lat', 'lng',
+          'producto', 'categoria', 'categoria_label', 'modalidad', 'unidad',
+          'cantidad_total', 'cantidad_reservada', 'cantidad_entregada', 'peso_unitario_g',
+          'precio_original', 'precio_recuperativo', 'recogida_desde', 'recogida_hasta',
+          'foto_url', 'estado', 'actualizado_en'
+        ])
+        && data.business_id is string && isValidId(data.business_id)
+        && data.business_name is string && data.business_name.size() >= 1 && data.business_name.size() <= 120
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 200
+        && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
+        && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && data.producto is string && data.producto.size() >= 1 && data.producto.size() <= 140
+        && data.categoria is string && data.categoria in ['panaderia', 'frutas', 'comidas', 'lacteos']
+        && data.categoria_label is string && data.categoria_label.size() >= 1 && data.categoria_label.size() <= 60
+        && data.modalidad is string && data.modalidad in ['VENTA', 'DONACION']
+        && data.unidad is string && data.unidad.size() >= 1 && data.unidad.size() <= 30
+        && data.cantidad_total is number && data.cantidad_total >= 1 && data.cantidad_total <= 5000
+        && data.cantidad_reservada is number && data.cantidad_reservada >= 0 && data.cantidad_reservada <= data.cantidad_total
+        && data.cantidad_entregada is number && data.cantidad_entregada >= 0 && data.cantidad_entregada <= data.cantidad_total
+        && (data.cantidad_reservada + data.cantidad_entregada) <= data.cantidad_total
+        && data.peso_unitario_g is number && data.peso_unitario_g >= 10 && data.peso_unitario_g <= 50000
+        && data.precio_original is number && data.precio_original >= 0 && data.precio_original <= 5000
+        && data.precio_recuperativo is number && data.precio_recuperativo >= 0 && data.precio_recuperativo <= data.precio_original
+        && (data.modalidad != 'DONACION' || data.precio_recuperativo == 0)
+        && data.recogida_desde is string && data.recogida_desde.size() >= 4 && data.recogida_desde.size() <= 10
+        && data.recogida_hasta is string && data.recogida_hasta.size() >= 4 && data.recogida_hasta.size() <= 10
+        && data.foto_url is string && data.foto_url.size() <= 1000
+        && data.estado is string && data.estado in ['AVAILABLE', 'RESERVED', 'COMPLETED', 'EXPIRED', 'CANCELLED']
+        && data.actualizado_en is timestamp;
+    }
+
     function isValidReservation(data) {
       return data.keys().hasAll([
           'publication_id', 'owner_uid', 'solicitante_uid', 'solicitante_nombre', 'tipo',
@@ -228,6 +284,97 @@ service cloud.firestore {
         && data.fecha is timestamp;
     }
 
+    function isValidAiLog(data) {
+      return data.keys().hasAll([
+          'uid', 'business_id', 'endpoint', 'modelo', 'estado', 'tiene_audio',
+          'items_detectados', 'peso_total_estimado_kg', 'latencia_ms',
+          'publicaciones_creadas', 'error_mensaje', 'creado_en'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'business_id', 'endpoint', 'modelo', 'estado', 'tiene_audio',
+          'items_detectados', 'peso_total_estimado_kg', 'latencia_ms',
+          'publicaciones_creadas', 'error_mensaje', 'creado_en'
+        ])
+        && data.uid is string && isValidId(data.uid)
+        && data.business_id is string && isValidId(data.business_id)
+        && data.endpoint is string && data.endpoint in ['/api/ia/analizar-foto']
+        && data.modelo is string && data.modelo.size() >= 1 && data.modelo.size() <= 60
+        && data.estado is string && data.estado in ['SUCCESS', 'ERROR', 'FALLBACK_MANUAL']
+        && data.tiene_audio is bool
+        && data.items_detectados is number && data.items_detectados >= 0 && data.items_detectados <= 20
+        && data.peso_total_estimado_kg is number && data.peso_total_estimado_kg >= 0 && data.peso_total_estimado_kg <= 10000
+        && data.latencia_ms is number && data.latencia_ms >= 0 && data.latencia_ms <= 300000
+        && data.publicaciones_creadas is number && data.publicaciones_creadas >= 0 && data.publicaciones_creadas <= 20
+        && data.error_mensaje is string && data.error_mensaje.size() <= 300
+        && data.creado_en is timestamp;
+    }
+
+    // --- Collection: public_publications (Public read ONLY for AVAILABLE; zero owner_uid/PII) ---
+    match /public_publications/{publicationId} {
+      allow get: if isValidId(publicationId) && (existing().estado == 'AVAILABLE' || isAdmin());
+      allow list: if resource.data.estado == 'AVAILABLE' || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(publicationId)
+        && isValidPublicPublication(incoming())
+        && incoming().actualizado_en == request.time
+        && existsAfter(/databases/$(database)/documents/publications/$(publicationId))
+        && (
+          isAdmin() ||
+          getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.owner_uid == request.auth.uid
+        )
+        && getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.estado == incoming().estado;
+
+      allow update: if isVerifiedUser()
+        && isValidId(publicationId)
+        && isValidPublicPublication(incoming())
+        && incoming().business_id == existing().business_id
+        && incoming().actualizado_en == request.time
+        && existsAfter(/databases/$(database)/documents/publications/$(publicationId))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'cantidad_entregada', 'estado', 'actualizado_en'])
+            && getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.estado == incoming().estado
+            && getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.cantidad_reservada == incoming().cantidad_reservada
+            && getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.cantidad_entregada == incoming().cantidad_entregada
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(publicationId);
+    }
+
+    // --- Collection: public_businesses (Public read ONLY for ACTIVO; zero owner_uid/PII) ---
+    match /public_businesses/{businessId} {
+      allow get: if isValidId(businessId) && (existing().estado == 'ACTIVO' || isAdmin());
+      allow list: if resource.data.estado == 'ACTIVO' || isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidPublicBusiness(incoming())
+        && incoming().actualizado_en == request.time
+        && existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+        && (
+          isAdmin() ||
+          getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.owner_uid == request.auth.uid
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidPublicBusiness(incoming())
+        && incoming().actualizado_en == request.time
+        && existsAfter(/databases/$(database)/documents/businesses/$(businessId))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
+          (
+            getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.owner_uid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'actualizado_en'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(businessId);
+    }
+
     // --- Collection: admins ---
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -237,7 +384,6 @@ service cloud.firestore {
 
     // --- Collection: midis_ollas_padron ---
     match /midis_ollas_padron/{ollaCode} {
-      // Official MIDIS directory records contain no personal PII; signed-in users can look up codes
       allow get: if isSignedIn() && isValidId(ollaCode);
       allow list: if isSignedIn() && (resource.data.estado == 'ACTIVO' || isAdmin());
 
@@ -250,7 +396,6 @@ service cloud.firestore {
         && isValidMidisOlla(incoming(), ollaCode)
         && incoming().codigo_olla_comun == existing().codigo_olla_comun
         && (
-          // Tier 1: Admin re-import, revocation, or releasing a claimed code
           (
             isAdmin()
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -260,7 +405,6 @@ service cloud.firestore {
               'reclamado_por_uid', 'reclamado_en', 'revocada_por_admin'
             ])
           ) ||
-          // Tier 2: Verified representative atomically claims an unclaimed, active, non-revoked code
           (
             existing().estado == 'ACTIVO'
             && existing().reclamado_por_uid == null
@@ -302,16 +446,14 @@ service cloud.firestore {
         && incoming().creado_en == existing().creado_en
         && incoming().actualizado_en == request.time
         && (
-          // Tier 1: Admin can revoke/reactivate or switch role
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'rol', 'actualizado_en'])) ||
-          // Tier 2: Owner can update own name/district only (never rol or estado)
           (isOwner(userId) && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'distrito', 'actualizado_en']))
         );
 
       allow delete: if false;
     }
 
-    // --- Collection: businesses ---
+    // --- Collection: businesses (contains owner_uid -> authenticated only) ---
     match /businesses/{businessId} {
       allow get: if isSignedIn() && isValidId(businessId) && (existing().estado == 'ACTIVO' || existing().owner_uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.estado == 'ACTIVO' || resource.data.owner_uid == request.auth.uid || isAdmin());
@@ -379,7 +521,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // --- Collection: publications ---
+    // --- Collection: publications (contains owner_uid -> authenticated only) ---
     match /publications/{publicationId} {
       allow get: if isSignedIn() && isValidId(publicationId) && (
         existing().estado in ['AVAILABLE', 'RESERVED'] ||
@@ -413,18 +555,13 @@ service cloud.firestore {
         && incoming().creado_en == existing().creado_en
         && incoming().actualizado_en == request.time
         && (
-          // Admin override
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
-
-          // Action 1: Merchant cancels or marks expired
           (
             existing().owner_uid == request.auth.uid
             && !(existing().estado in ['COMPLETED', 'CANCELLED'])
             && incoming().estado in ['CANCELLED', 'EXPIRED']
             && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
           ) ||
-
-          // Action 2: Buyer reserves stock atomically with reservation creation
           (
             existing().estado == 'AVAILABLE'
             && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
@@ -438,8 +575,6 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CONFIRMED'
             && (incoming().cantidad_reservada - existing().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
           ) ||
-
-          // Action 3: Buyer cancels reservation atomically
           (
             !(existing().estado in ['COMPLETED', 'CANCELLED'])
             && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
@@ -449,8 +584,6 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CANCELLED'
             && (existing().cantidad_reservada - incoming().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
           ) ||
-
-          // Action 4: Merchant confirms delivery (moves reserved -> delivered)
           (
             existing().owner_uid == request.auth.uid
             && !(existing().estado in ['COMPLETED', 'CANCELLED'])
@@ -464,8 +597,6 @@ service cloud.firestore {
                 : incoming().estado in ['AVAILABLE', 'RESERVED']
             )
           ) ||
-
-          // Action 5: Organization confirms reception of a DONACION atomically
           (
             existing().modalidad == 'DONACION'
             && !(existing().estado in ['COMPLETED', 'CANCELLED'])
@@ -531,19 +662,13 @@ service cloud.firestore {
         && incoming().creado_en == existing().creado_en
         && incoming().actualizado_en == request.time
         && (
-          // Admin override
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
-
-          // Terminal state lock: only CONFIRMED reservations can transition
           (
             existing().estado == 'CONFIRMED'
             && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
             && (
-              // Buyer cancels own reservation
               (existing().solicitante_uid == request.auth.uid && incoming().estado == 'CANCELLED') ||
-              // Merchant confirms delivery
               (existing().owner_uid == request.auth.uid && incoming().estado == 'PICKED_UP') ||
-              // Organization confirms reception of a donation
               (existing().solicitante_uid == request.auth.uid && existing().modalidad == 'DONACION' && incoming().estado == 'PICKED_UP')
             )
           )
@@ -569,6 +694,40 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.estado == 'PICKED_UP';
 
       allow update, delete: if isAdmin();
+    }
+
+    // --- Collection: ai_logs (AI analysis telemetry/audit; owner + admin only) ---
+    match /ai_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (
+        existing().uid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAiLog(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().publicaciones_creadas == 0
+        && incoming().creado_en == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAiLog(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().business_id == existing().business_id
+        && incoming().endpoint == existing().endpoint
+        && incoming().modelo == existing().modelo
+        && incoming().estado == existing().estado
+        && incoming().creado_en == existing().creado_en
+        && incoming().publicaciones_creadas >= existing().publicaciones_creadas
+        && incoming().diff(existing()).affectedKeys().hasOnly(['publicaciones_creadas']);
+
+      allow delete: if isAdmin() && isValidId(logId);
     }
   }
 }

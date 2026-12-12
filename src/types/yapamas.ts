@@ -2,6 +2,7 @@ export type UserRole = 'ciudadano' | 'comercio' | 'organizacion' | 'admin';
 
 export type AppRoute =
   | 'catalogo'
+  | 'publicacion'
   | 'reservas'
   | 'impacto'
   | 'comercio'
@@ -9,6 +10,10 @@ export type AppRoute =
   | 'admin'
   | 'login'
   | 'registro';
+
+export type PendingProtectedAction =
+  | { type: 'reserve'; item: SurplusItem; quantity: number; returnPath: string }
+  | { type: 'navigate'; returnPath: string };
 
 export type FoodCategory = 'panaderia' | 'frutas' | 'comidas' | 'lacteos';
 
@@ -139,13 +144,46 @@ export interface AiDetectedItemDraft {
   cantidad_estimada: number;
   unidad: string;
   peso_unitario_g: number;
+  peso_total_estimado_kg: number;
   fecha_vencimiento: string | null;
   confianza: number;
   precio_original_ref: number;
   precio_recuperativo_sugerido: number;
+  precio_min_sugerido: number;
+  precio_max_sugerido: number;
+  descuento_sugerido_pct: number;
   modalidad: PublicationMode;
+  recogida_desde: string;
+  recogida_hasta: string;
   requiere_revision: boolean;
   observaciones: string;
+}
+
+export interface AiPhotoAnalysisResult {
+  model: string;
+  latencyMs: number;
+  tieneAudio: boolean;
+  resumenGeneral: string;
+  transcripcionAudio: string;
+  pesoTotalEstimadoKg: number;
+  items: AiDetectedItemDraft[];
+  logId: string | null;
+}
+
+export interface AiLogRecord {
+  id: string;
+  uid: string;
+  businessId: string;
+  endpoint: '/api/ia/analizar-foto';
+  modelo: string;
+  estado: 'SUCCESS' | 'ERROR' | 'FALLBACK_MANUAL';
+  tieneAudio: boolean;
+  itemsDetectados: number;
+  pesoTotalEstimadoKg: number;
+  latenciaMs: number;
+  publicacionesCreadas: number;
+  errorMensaje: string;
+  createdAt: string;
 }
 
 export interface ImpactMetrics {

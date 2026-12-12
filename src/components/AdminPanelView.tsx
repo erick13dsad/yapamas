@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type {
+  AiLogRecord,
   ImpactMetrics,
   ManagedEntity,
   MidisImportProgress,
@@ -13,6 +14,8 @@ interface AdminPanelViewProps {
   loading: boolean;
   padronStats: MidisPadronStats | null;
   loadingPadron: boolean;
+  aiLogs: AiLogRecord[];
+  loadingAiLogs: boolean;
   onToggleEntityStatus: (entityId: string, nextStatus: 'ACTIVO' | 'REVOCADO') => Promise<void>;
   onImportMidisPadron: (
     onProgress: (progress: MidisImportProgress) => void
@@ -32,6 +35,8 @@ export function AdminPanelView({
   loading,
   padronStats,
   loadingPadron,
+  aiLogs,
+  loadingAiLogs,
   onToggleEntityStatus,
   onImportMidisPadron,
   onLookupMidisCode,
@@ -491,6 +496,72 @@ export function AdminPanelView({
           </div>
         </section>
       </div>
+
+      {/* AI Analysis Audit Logs (ai_logs) */}
+      <section className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+        <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <div className="flex flex-col gap-gutter-xs">
+            <h2 className="font-headline text-title-lg text-on-surface">
+              Registro de análisis con Gemini (ai_logs)
+            </h2>
+            <p className="font-body text-body-md text-on-surface-variant">
+              Auditoría de consultas a <span className="font-code text-label-sm">/api/ia/analizar-foto</span>,
+              uso de audio, peso estimado y borradores publicados.
+            </p>
+          </div>
+          <span className="font-code text-label-sm text-primary tabular-nums">
+            {aiLogs.length} registros recientes
+          </span>
+        </header>
+
+        {loadingAiLogs ? (
+          <div className="h-24 rounded bg-surface neu-inset animate-pulse" />
+        ) : aiLogs.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-gutter-sm">
+            {aiLogs.slice(0, 12).map((log) => (
+              <article
+                key={log.id}
+                className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs"
+              >
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  <span
+                    className={`h-6 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm ${
+                      log.estado === 'SUCCESS'
+                        ? 'bg-success text-on-success'
+                        : log.estado === 'FALLBACK_MANUAL'
+                        ? 'bg-warning text-on-warning'
+                        : 'bg-danger text-on-danger'
+                    }`}
+                  >
+                    {log.estado}
+                  </span>
+                  <span className="font-code text-label-sm text-on-surface-variant tabular-nums">
+                    {log.latenciaMs} ms
+                  </span>
+                </div>
+                <p className="font-title text-label-lg text-on-surface">
+                  {log.itemsDetectados} {log.itemsDetectados === 1 ? 'ítem' : 'ítems'} · ~
+                  {log.pesoTotalEstimadoKg.toFixed(2)} kg
+                </p>
+                <p className="font-body text-label-sm text-on-surface-variant">
+                  {log.modelo} · {log.tieneAudio ? 'Con audio' : 'Solo foto'} ·{' '}
+                  {log.publicacionesCreadas} publicados
+                </p>
+                {log.errorMensaje && (
+                  <p className="font-body text-label-sm text-danger truncate" title={log.errorMensaje}>
+                    {log.errorMensaje}
+                  </p>
+                )}
+                <span className="font-code text-label-sm text-on-surface-variant">{log.createdAt}</span>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="font-body text-body-md text-on-surface-variant">
+            Aún no hay análisis registrados en <span className="font-code">ai_logs</span>.
+          </p>
+        )}
+      </section>
     </main>
   );
 }
