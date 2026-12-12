@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { IMAGES } from '../data/mockData';
 import { analyzeSurplusPhotoWithAI } from '../services/aiAnalysisClient';
 import type { AssistantPublicationDraft } from '../services/aiAssistantClient';
 import {
@@ -22,6 +21,10 @@ import type {
   SurplusItem,
   UserProfile,
 } from '../types/yapamas';
+import {
+  processPublicationImage,
+  type ProcessedImageResult,
+} from '../utils/imageProcessor';
 import { LimaMapView } from './LimaMapView';
 import { ResilientImage } from './ResilientImage';
 
@@ -37,7 +40,6 @@ interface MerchantPanelViewProps {
   assistantDraft?: AssistantPublicationDraft | null;
   onClearAssistantDraft?: () => void;
   onCreatePublication: (input: ManualPublicationInput) => Promise<void>;
-  onSeedSamples: () => Promise<void>;
   onConfirmPickup: (reservationId: string, expectedCode?: string) => Promise<void>;
   onPublicationAction?: (
     publicationId: string,
@@ -49,17 +51,18 @@ interface EditableDraftItem extends AiDetectedItemDraft {
   published?: boolean;
 }
 
-const CATEGORY_OPTIONS: Array<{ value: FoodCategory; label: string; defaultImg: string }> = [
-  { value: 'panaderia', label: 'Panadería', defaultImg: IMAGES.panFrances },
-  { value: 'frutas', label: 'Frutas y Verduras', defaultImg: IMAGES.canastaFrutas },
-  { value: 'comidas', label: 'Comida Preparada', defaultImg: IMAGES.menuCriollo },
-  { value: 'lacteos', label: 'Lácteos', defaultImg: IMAGES.quesoYogurt },
+const CATEGORY_OPTIONS: Array<{ value: FoodCategory; label: string }> = [
+  { value: 'panaderia', label: 'Panadería' },
+  { value: 'frutas', label: 'Frutas y Verduras' },
+  { value: 'comidas', label: 'Comida Preparada' },
+  { value: 'lacteos', label: 'Lácteos' },
 ];
 
-const SAMPLE_PHOTOS: Array<{ id: string; label: string; url: string; category: FoodCategory }> = [
-  { id: 'pan', label: 'Foto: Pan', url: IMAGES.panExcedente, category: 'panaderia' },
-  { id: 'empanadas', label: 'Foto: Empanadas', url: IMAGES.empanadasArtesanales, category: 'panaderia' },
-  { id: 'frutas', label: 'Foto: Frutas', url: IMAGES.canastaFrutas, category: 'frutas' },
+const SCAN_STAGE_MESSAGES = [
+  'Analizando imagen…',
+  'Identificando productos…',
+  'Estimando cantidades y pesos…',
+  'Sugiriendo precios…',
 ];
 
 function computePriceBounds(originalPrice: number) {
@@ -87,19 +90,21 @@ export function MerchantPanelView({
   assistantDraft,
   onClearAssistantDraft,
   onCreatePublication,
-  onSeedSamples,
   onConfirmPickup,
   onPublicationAction,
 }: MerchantPanelViewProps) {
   const [publisherMode, setPublisherMode] = useState<'ai' | 'manual'>('ai');
 
-  // Photo state
-  const [photoUrl, setPhotoUrl] = useState<string>(IMAGES.panExcedente);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>(IMAGES.panExcedente);
-  const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null);
-  const [activeSampleId, setActiveSampleId] = useState<string | null>('pan');
+  // Photo state (zero stock defaults — only merchant-uploaded photos)
+  const [photoUrl, setPhotoUrl] = useState<string>('');
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>('');
+  const [processedImage, setProcessedImage] = useState<ProcessedImageResult | null>(null);
+  const [selectedFileName, setSelectedFileName] = useState<string>('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [photoUploadFailed, setPhotoUploadFailed] = useState(false);
   const [photoNote, setPhotoNote] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
 
   // Audio input state (live mic recorder + audio file upload)
   const [isRecording, setIsRecording] = useState(false);
@@ -110,8 +115,9 @@ export function MerchantPanelView({
   const [audioError, setAudioError] = useState<string | null>(null);
   const [contextNote, setContextNote] = useState('');
 
-  // AI Draft state (multi-item)
+  // AI Draft state (multi-item) + scanning stage animation
   const [analyzing, setAnalyzing] = useState(false);
+  const [scanStageIdx, setScanStageIdx] = useState(0);
   const [aiResult, setAiResult] = useState<AiPhotoAnalysisResult | null>(null);
   const [draftItems, setDraftItems] = useState<EditableDraftItem[]>([]);
   const [activeDraftIdx, setActiveDraftIdx] = useState(0);
@@ -132,7 +138,6 @@ export function MerchantPanelView({
   const [sanitaryConfirmed, setSanitaryConfirmed] = useState(true);
 
   const [submitting, setSubmitting] = useState(false);
-  const [seeding, setSeeding] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
 
@@ -149,6 +154,7 @@ export function MerchantPanelView({
   const [donationExplainErrors, setDonationExplainErrors] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const audioFileInputRef = useRef<HTMLInputElement>(null);
   const productInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -156,7 +162,7 @@ export function MerchantPanelView({
   const recordingTimerRef = useRef<number | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
-  // Cleanup media streams & object URLs on unmount
+  // Cleanup media streams on unmount
   useEffect(() => {
     return () => {
       if (recordingTimerRef.current) window.clearInterval(recordingTimerRef.current);
@@ -166,11 +172,22 @@ export function MerchantPanelView({
     };
   }, []);
 
+  // Rotate scan stage label while Gemini processes photo
+  useEffect(() => {
+    if (!analyzing) {
+      setScanStageIdx(0);
+      return;
+    }
+    setScanStageIdx(0);
+    const interval = window.setInterval(() => {
+      setScanStageIdx((prev) => (prev + 1) % SCAN_STAGE_MESSAGES.length);
+    }, 1600);
+    return () => window.clearInterval(interval);
+  }, [analyzing]);
+
   // Pre-fill manual form when merchant confirms an AI Assistant proposed publication draft
   useEffect(() => {
     if (!assistantDraft) return;
-    const catMeta =
-      CATEGORY_OPTIONS.find((c) => c.value === assistantDraft.categoria) || CATEGORY_OPTIONS[0];
     setPublisherMode('manual');
     setAiResult(null);
     setDraftItems([]);
@@ -188,17 +205,12 @@ export function MerchantPanelView({
     );
     setRecogidaDesde(assistantDraft.recogida_desde);
     setRecogidaHasta(assistantDraft.recogida_hasta);
-    if (!selectedImageFile) {
-      setPhotoUrl(catMeta.defaultImg);
-      setPhotoPreviewUrl(catMeta.defaultImg);
-      setActiveSampleId(null);
-    }
     setPublishFeedback(
-      'Borrador cargado desde el Asistente IA. Revisa los datos y confirma para publicar.'
+      'Borrador cargado desde el Asistente IA. Revisa los datos, adjunta una foto si deseas y confirma para publicar.'
     );
     onClearAssistantDraft?.();
     window.setTimeout(() => productInputRef.current?.focus(), 80);
-  }, [assistantDraft, onClearAssistantDraft, selectedImageFile]);
+  }, [assistantDraft, onClearAssistantDraft]);
 
   const hasActiveDraft = draftItems.length > 0;
   const activeDraft = hasActiveDraft ? draftItems[activeDraftIdx] ?? draftItems[0] : null;
@@ -284,54 +296,92 @@ export function MerchantPanelView({
   const handleCategoryChange = (nextCat: FoodCategory) => {
     const meta = CATEGORY_OPTIONS.find((c) => c.value === nextCat);
     setCategoria(nextCat);
-    if (meta && !selectedImageFile && !activeSampleId) {
-      setPhotoUrl(meta.defaultImg);
-      setPhotoPreviewUrl(meta.defaultImg);
-    }
     patchActiveDraft({
       categoria: nextCat,
       categoriaLabel: meta?.label || 'Alimentos',
     });
   };
 
-  const handleSelectSamplePhoto = (sample: (typeof SAMPLE_PHOTOS)[number]) => {
-    setActiveSampleId(sample.id);
-    setSelectedImageFile(null);
-    setPhotoUrl(sample.url);
-    setPhotoPreviewUrl(sample.url);
+  const handleClearPhoto = () => {
+    setPhotoUrl('');
+    setPhotoPreviewUrl('');
+    setProcessedImage(null);
+    setSelectedFileName('');
+    setUploadProgress(0);
+    setPhotoUploadFailed(false);
     setPhotoNote(null);
-    setCategoria(sample.category);
-    setFallbackNotice(null);
+    setPhotoError(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+  };
+
+  const uploadProcessedImageToStorage = async (
+    processed: ProcessedImageResult,
+    fileName: string
+  ) => {
+    setUploadingPhoto(true);
+    setUploadProgress(5);
+    setPhotoUploadFailed(false);
+    setPhotoError(null);
+    setPhotoNote('Subiendo imagen optimizada a Firebase Storage...');
+
+    try {
+      const result = await uploadPublicationPhoto(user.uid, processed.blob, fileName, (pct) => {
+        setUploadProgress(pct);
+      });
+      setPhotoUrl(result.url);
+      setPhotoUploadFailed(false);
+      const sizeKb = Math.max(1, Math.round(processed.sizeBytes / 1024));
+      setPhotoNote(
+        `Foto guardada en Storage (${processed.width}×${processed.height} px · ${sizeKb} KB JPEG).`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo subir la fotografía a Firebase Storage.';
+      console.error('[MerchantPanelView] Storage upload error:', err);
+      setPhotoUrl('');
+      setPhotoUploadFailed(true);
+      setPhotoNote(null);
+      setPhotoError(msg);
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setPublishError('La imagen debe pesar menos de 5 MB.');
-      return;
-    }
 
     setPublishError(null);
     setFallbackNotice(null);
-    setActiveSampleId(null);
-    setSelectedImageFile(file);
-    const localPreview = URL.createObjectURL(file);
-    setPhotoPreviewUrl(localPreview);
-
+    setPhotoError(null);
+    setPhotoNote('Optimizando fotografía (máx. 1600 px JPEG)...');
     setUploadingPhoto(true);
-    setPhotoNote('Subiendo imagen a Firebase Storage...');
+    setUploadProgress(0);
+    setPhotoUploadFailed(false);
+
+    let processed: ProcessedImageResult;
     try {
-      const result = await uploadPublicationPhoto(user.uid, file, categoria);
-      setPhotoUrl(result.url);
-      setPhotoNote(
-        result.uploadedToStorage
-          ? 'Foto lista en Storage y preparada para Gemini Vision.'
-          : 'Foto cargada localmente para Gemini Vision (Storage usará imagen referencial).'
-      );
-    } finally {
+      processed = await processPublicationImage(file);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No pudimos procesar esta fotografía. Intenta con otra imagen JPG, PNG o WebP.';
+      console.error('[MerchantPanelView] Image processing error:', err);
       setUploadingPhoto(false);
+      setPhotoNote(null);
+      setPhotoError(msg);
+      return;
     }
+
+    setProcessedImage(processed);
+    setSelectedFileName(file.name || 'excedente.jpg');
+    setPhotoPreviewUrl(processed.dataUrl);
+    await uploadProcessedImageToStorage(processed, file.name || 'excedente.jpg');
   };
 
   // --- Audio Recording & Upload ---
@@ -435,6 +485,10 @@ export function MerchantPanelView({
 
   // --- Gemini Multimodal Analysis ---
   const handleAnalyzeWithGemini = async () => {
+    if (!processedImage) {
+      setPhotoError('Primero selecciona o toma una fotografía de los alimentos para analizar con Gemini.');
+      return;
+    }
     if (isRecording) {
       stopAudioRecording();
     }
@@ -450,8 +504,7 @@ export function MerchantPanelView({
         businessName: user.comercioNombre || 'Comercio Yapamas',
         businessRubro: user.comercioRuc || 'Alimentos',
         district: user.distrito || 'Surquillo',
-        imageFile: selectedImageFile,
-        imageUrl: selectedImageFile ? undefined : photoPreviewUrl,
+        processedImage,
         audioBlob,
         contextNote,
       });
@@ -460,11 +513,15 @@ export function MerchantPanelView({
         const msg =
           result.error ||
           'No pudimos completar el análisis con Gemini. Usa el formulario manual para publicar.';
-        setFallbackNotice(msg);
         setAiResult(null);
         setDraftItems([]);
-        setPublisherMode('manual');
-        window.setTimeout(() => productInputRef.current?.focus(), 60);
+        if (result.fallbackToManual) {
+          setFallbackNotice(msg);
+          setPublisherMode('manual');
+          window.setTimeout(() => productInputRef.current?.focus(), 60);
+        } else {
+          setPublishError(msg);
+        }
         return;
       }
 
@@ -498,7 +555,7 @@ export function MerchantPanelView({
       precio_recuperativo: modalidad === 'DONACION' ? 0 : Math.max(0.5, precioRecuperativo),
       recogida_desde: recogidaDesde,
       recogida_hasta: recogidaHasta,
-      foto_url: photoUrl || catMeta.defaultImg,
+      foto_url: photoUrl,
       declaracion_conservacion: true,
     };
   };
@@ -508,6 +565,16 @@ export function MerchantPanelView({
     setPublishFeedback(null);
     setPublishError(null);
 
+    if (uploadingPhoto) {
+      setPublishError('Espera a que termine la subida de la fotografía antes de publicar.');
+      return;
+    }
+    if (photoUploadFailed) {
+      setPublishError(
+        'La fotografía no se pudo subir a Firebase Storage. Reintenta la subida o quítala antes de publicar para no dejar la oferta incompleta.'
+      );
+      return;
+    }
     if (!producto.trim()) {
       setPublishError('Ingresa el nombre del producto excedente.');
       return;
@@ -568,6 +635,16 @@ export function MerchantPanelView({
     setPublishFeedback(null);
     setPublishError(null);
 
+    if (uploadingPhoto) {
+      setPublishError('Espera a que termine la subida de la fotografía antes de publicar.');
+      return;
+    }
+    if (photoUploadFailed) {
+      setPublishError(
+        'La fotografía no se pudo subir a Firebase Storage. Reintenta la subida o quítala antes de publicar.'
+      );
+      return;
+    }
     if (!sanitaryConfirmed) {
       setPublishError('Debes confirmar la declaración de condiciones de conservación.');
       return;
@@ -610,7 +687,7 @@ export function MerchantPanelView({
             d.modalidad === 'DONACION' ? 0 : Math.max(0.5, d.precio_recuperativo_sugerido),
           recogida_desde: d.recogida_desde,
           recogida_hasta: d.recogida_hasta,
-          foto_url: photoUrl || catMeta.defaultImg,
+          foto_url: photoUrl,
           declaracion_conservacion: true,
         });
         updated[idx] = { ...d, published: true };
@@ -676,21 +753,6 @@ export function MerchantPanelView({
       );
     } finally {
       setConfirmingId(null);
-    }
-  };
-
-  const handleSeedClick = async () => {
-    setSeeding(true);
-    setPublishError(null);
-    try {
-      await onSeedSamples();
-      setPublishFeedback('Se cargaron 6 publicaciones de prueba en Firestore.');
-    } catch (err) {
-      setPublishError(
-        err instanceof Error ? err.message : 'No pudimos cargar las publicaciones de prueba.'
-      );
-    } finally {
-      setSeeding(false);
     }
   };
 
@@ -788,9 +850,10 @@ export function MerchantPanelView({
             <div className="flex items-center gap-gutter-xs">
               <button
                 type="button"
+                disabled={analyzing}
                 onClick={() => setPublisherMode('ai')}
                 aria-pressed={publisherMode === 'ai'}
-                className={`h-8 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full font-label text-label-sm ${
+                className={`h-8 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full font-label text-label-sm disabled:opacity-60 ${
                   publisherMode === 'ai'
                     ? 'bg-primary text-on-primary neu-primary'
                     : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
@@ -803,9 +866,10 @@ export function MerchantPanelView({
               </button>
               <button
                 type="button"
+                disabled={analyzing}
                 onClick={() => setPublisherMode('manual')}
                 aria-pressed={publisherMode === 'manual'}
-                className={`h-8 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full font-label text-label-sm ${
+                className={`h-8 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full font-label text-label-sm disabled:opacity-60 ${
                   publisherMode === 'manual'
                     ? 'bg-primary text-on-primary neu-primary'
                     : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
@@ -841,15 +905,79 @@ export function MerchantPanelView({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-gutter-md items-stretch">
             <div className="md:col-span-5 flex flex-col gap-gutter-sm">
               <div className="relative rounded overflow-hidden neu-inset p-gutter-xs bg-surface">
-                <ResilientImage
-                  src={photoPreviewUrl}
-                  alt="Fotografía del excedente alimentario"
-                  className="w-full h-44 object-cover rounded-sm"
-                />
+                {photoPreviewUrl ? (
+                  <ResilientImage
+                    src={photoPreviewUrl}
+                    alt="Fotografía del excedente alimentario"
+                    className="w-full h-48 object-cover rounded-sm"
+                  />
+                ) : (
+                  <div className="w-full h-48 rounded-sm bg-surface-variant/70 border border-dashed border-outline flex flex-col items-center justify-center gap-gutter-xs px-gutter-md text-center">
+                    <span
+                      className="material-symbols-outlined text-headline-lg text-primary"
+                      aria-hidden="true"
+                    >
+                      add_a_photo
+                    </span>
+                    <span className="font-title text-title-md text-on-surface">
+                      Adjunta una foto real
+                    </span>
+                    <span className="font-body text-label-sm text-on-surface-variant">
+                      JPG, PNG o WebP · Se optimiza automáticamente antes de subir
+                    </span>
+                  </div>
+                )}
+
+                {/* Luminous green (#22C55E) scanning overlay during Gemini analysis */}
+                {analyzing && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="absolute inset-1 rounded-sm overflow-hidden pointer-events-none flex flex-col items-center justify-end p-gutter-sm"
+                  >
+                    <div className="absolute inset-0 yapamas-scan-glow" />
+                    {/* Viewfinder corners */}
+                    <span
+                      className="absolute top-2.5 left-2.5 w-5 h-5 border-t-[3px] border-l-[3px] border-[#22C55E] rounded-tl-sm"
+                      aria-hidden="true"
+                    />
+                    <span
+                      className="absolute top-2.5 right-2.5 w-5 h-5 border-t-[3px] border-r-[3px] border-[#22C55E] rounded-tr-sm"
+                      aria-hidden="true"
+                    />
+                    <span
+                      className="absolute bottom-2.5 left-2.5 w-5 h-5 border-b-[3px] border-l-[3px] border-[#22C55E] rounded-bl-sm"
+                      aria-hidden="true"
+                    />
+                    <span
+                      className="absolute bottom-2.5 right-2.5 w-5 h-5 border-b-[3px] border-r-[3px] border-[#22C55E] rounded-br-sm"
+                      aria-hidden="true"
+                    />
+                    {/* Sweeping scan beam */}
+                    <div className="yapamas-scan-beam" aria-hidden="true" />
+                    {/* Stage label */}
+                    <div className="relative z-10 px-gutter-sm py-1.5 rounded-full bg-slate-950/80 border border-[#22C55E]/60 text-white font-label text-label-sm flex items-center gap-gutter-xs">
+                      <span
+                        className="w-2 h-2 rounded-full bg-[#22C55E] animate-pulse shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{SCAN_STAGE_MESSAGES[scanStageIdx]}</span>
+                    </div>
+                  </div>
+                )}
               </div>
 
+              {/* Gallery / standard picker (no forced capture so mobile users can pick gallery OR camera) */}
               <input
                 ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handlePhotoSelect(e)}
+                className="hidden"
+              />
+              {/* Optional direct rear-camera trigger for mobile */}
+              <input
+                ref={cameraInputRef}
                 type="file"
                 accept="image/*"
                 capture="environment"
@@ -857,45 +985,77 @@ export function MerchantPanelView({
                 className="hidden"
               />
 
-              <div className="flex flex-wrap gap-gutter-xs">
+              <div className="grid grid-cols-2 gap-gutter-xs">
                 <button
                   type="button"
                   disabled={uploadingPhoto || analyzing}
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 min-h-[40px] px-gutter-sm rounded bg-surface text-on-surface font-label text-label-sm neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary disabled:opacity-60"
+                  className="min-h-[40px] px-gutter-sm rounded bg-surface text-on-surface font-label text-label-sm neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-title-md text-primary" aria-hidden="true">
+                    photo_library
+                  </span>
+                  <span>{uploadingPhoto ? `Subiendo ${uploadProgress}%` : 'Galería / archivo'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || analyzing}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="min-h-[40px] px-gutter-sm rounded bg-surface text-on-surface font-label text-label-sm neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary disabled:opacity-60"
                 >
                   <span className="material-symbols-outlined text-title-md text-primary" aria-hidden="true">
                     photo_camera
                   </span>
-                  <span>{uploadingPhoto ? 'Subiendo...' : 'Subir / tomar foto'}</span>
+                  <span>Tomar foto</span>
                 </button>
               </div>
 
-              {publisherMode === 'ai' && (
-                <div className="flex flex-wrap gap-gutter-xs">
-                  {SAMPLE_PHOTOS.map((sample) => {
-                    const active = activeSampleId === sample.id;
-                    return (
-                      <button
-                        key={sample.id}
-                        type="button"
-                        disabled={analyzing}
-                        onClick={() => handleSelectSamplePhoto(sample)}
-                        className={`min-h-[32px] px-gutter-sm rounded-full font-label text-label-sm ${
-                          active
-                            ? 'bg-primary text-on-primary neu-primary'
-                            : 'bg-surface text-on-surface neu-raised-sm hover:text-primary'
-                        }`}
-                      >
-                        {sample.label}
-                      </button>
-                    );
-                  })}
+              {/* Real upload progress bar */}
+              {uploadingPhoto && (
+                <div className="flex flex-col gap-1" role="progressbar" aria-valuenow={uploadProgress} aria-valuemin={0} aria-valuemax={100}>
+                  <div className="w-full h-2 rounded-full bg-surface neu-inset overflow-hidden">
+                    <div
+                      className="h-full bg-[#22C55E] transition-all duration-200"
+                      style={{ width: `${Math.max(8, uploadProgress)}%` }}
+                    />
+                  </div>
+                  <span className="font-code text-label-sm text-on-surface-variant tabular-nums">
+                    Subiendo a Storage: {uploadProgress}%
+                  </span>
                 </div>
               )}
 
-              {photoNote && (
-                <span className="font-body text-label-sm text-primary">{photoNote}</span>
+              {photoPreviewUrl && !uploadingPhoto && (
+                <div className="flex items-center justify-between gap-gutter-xs">
+                  {photoUploadFailed && processedImage ? (
+                    <button
+                      type="button"
+                      disabled={analyzing}
+                      onClick={() => void uploadProcessedImageToStorage(processedImage, selectedFileName)}
+                      className="font-label text-label-sm text-primary hover:underline disabled:opacity-60"
+                    >
+                      Reintentar subida
+                    </button>
+                  ) : (
+                    <span className="font-body text-label-sm text-primary truncate">
+                      {photoNote || ''}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={handleClearPhoto}
+                    className="font-label text-label-sm text-on-surface-variant hover:text-danger shrink-0 disabled:opacity-60"
+                  >
+                    Quitar foto
+                  </button>
+                </div>
+              )}
+
+              {photoError && (
+                <p role="alert" className="font-body text-label-sm text-danger p-gutter-xs rounded bg-surface neu-inset">
+                  {photoError}
+                </p>
               )}
             </div>
 
@@ -995,7 +1155,7 @@ export function MerchantPanelView({
                   {/* Analyze Trigger */}
                   <button
                     type="button"
-                    disabled={analyzing || uploadingPhoto}
+                    disabled={analyzing || uploadingPhoto || !processedImage}
                     onClick={() => void handleAnalyzeWithGemini()}
                     className="w-full min-h-[46px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-lg neu-primary inline-flex items-center justify-center gap-gutter-xs hover:brightness-110 disabled:opacity-60"
                   >
@@ -1004,7 +1164,9 @@ export function MerchantPanelView({
                     </span>
                     <span>
                       {analyzing
-                        ? 'Analizando foto y audio con Gemini...'
+                        ? SCAN_STAGE_MESSAGES[scanStageIdx]
+                        : !processedImage
+                        ? 'Primero sube o toma una foto'
                         : audioBlob
                         ? 'Analizar foto + audio (generar borrador)'
                         : 'Analizar foto con Gemini (generar borrador)'}
@@ -1029,7 +1191,7 @@ export function MerchantPanelView({
 
           {/* AI Generated Draft Summary + Multi-Item Selector (Draft Only — Never Auto-Published) */}
           {aiResult && hasActiveDraft && (
-            <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm border border-primary/25">
+            <div className="yapamas-fade-in p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm border border-primary/25">
               <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
                 <div className="flex items-center gap-gutter-xs flex-wrap">
                   <span className="font-label text-label-sm text-primary">
@@ -1439,7 +1601,7 @@ export function MerchantPanelView({
                 {hasActiveDraft && unpublishedDrafts.length > 1 && (
                   <button
                     type="button"
-                    disabled={submitting || uploadingPhoto}
+                    disabled={submitting || uploadingPhoto || analyzing || photoUploadFailed}
                     onClick={() => void handlePublishAllDrafts()}
                     className="w-full sm:w-auto min-h-[48px] px-gutter-md py-gutter-sm inline-flex items-center justify-center gap-gutter-xs rounded bg-surface text-primary font-label text-label-lg neu-raised-sm hover:brightness-95 disabled:opacity-60"
                   >
@@ -1455,6 +1617,8 @@ export function MerchantPanelView({
                   disabled={
                     submitting ||
                     uploadingPhoto ||
+                    analyzing ||
+                    photoUploadFailed ||
                     Boolean(hasActiveDraft && activeDraft?.published)
                   }
                   className="w-full sm:w-auto min-h-[48px] px-gutter-xl py-gutter-sm inline-flex items-center justify-center gap-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
@@ -1580,19 +1744,6 @@ export function MerchantPanelView({
                   {activeOffers.length} registros
                 </span>
               </div>
-              {activeOffers.length > 0 && (
-                <button
-                  type="button"
-                  disabled={seeding}
-                  onClick={() => void handleSeedClick()}
-                  className="min-h-[34px] px-gutter-sm rounded bg-surface text-primary font-label text-label-sm neu-raised-sm hover:brightness-95 disabled:opacity-60 inline-flex items-center gap-1"
-                >
-                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                    dataset
-                  </span>
-                  <span>{seeding ? 'Cargando...' : 'Cargar lote demo'}</span>
-                </button>
-              )}
             </header>
 
             {offerActionMsg && (
@@ -1791,20 +1942,10 @@ export function MerchantPanelView({
                 })}
               </div>
             ) : (
-              <div className="flex flex-col gap-gutter-sm">
-                <p className="font-body text-body-md text-on-surface-variant">
-                  Aún no has publicado excedentes con esta cuenta. Usa Gemini Vision, el formulario
-                  manual o carga un lote inicial de prueba.
-                </p>
-                <button
-                  type="button"
-                  disabled={seeding}
-                  onClick={() => void handleSeedClick()}
-                  className="min-h-[44px] px-gutter-md rounded bg-surface text-primary font-label text-label-sm neu-raised-sm hover:brightness-95 disabled:opacity-60"
-                >
-                  {seeding ? 'Cargando en Firestore...' : 'Cargar 6 publicaciones de prueba'}
-                </button>
-              </div>
+              <p className="font-body text-body-md text-on-surface-variant">
+                Aún no has publicado excedentes con esta cuenta. Sube una fotografía para analizar con
+                Gemini Vision o registra un producto en modo manual.
+              </p>
             )}
           </section>
 

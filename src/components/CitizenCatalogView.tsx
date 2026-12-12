@@ -10,8 +10,6 @@ interface CitizenCatalogViewProps {
   businesses?: MapBusinessPin[];
   loading: boolean;
   isAuthenticated: boolean;
-  canSeedSamples?: boolean;
-  onSeedSamples?: () => Promise<void>;
   onOpenDetail: (item: SurplusItem) => void;
   onRequireAuthForReserve: (item: SurplusItem, quantity: number) => void;
   resumedReserveDraft?: { item: SurplusItem; quantity: number } | null;
@@ -24,8 +22,6 @@ export function CitizenCatalogView({
   businesses = [],
   loading,
   isAuthenticated,
-  canSeedSamples,
-  onSeedSamples,
   onOpenDetail,
   onRequireAuthForReserve,
   resumedReserveDraft,
@@ -38,9 +34,9 @@ export function CitizenCatalogView({
   const [activeCategory, setActiveCategory] = useState<'todos' | FoodCategory>('todos');
   const [showMap, setShowMap] = useState(false);
   const [mapFallbackNotice, setMapFallbackNotice] = useState(false);
-  const [seeding, setSeeding] = useState(false);
+  const [cardQtyById, setCardQtyById] = useState<Record<string, number>>({});
 
-  // Modal state
+  // Two-step modal state: summary -> confirmed (nothing created until "Confirmar pedido")
   const [draftItem, setDraftItem] = useState<SurplusItem | null>(null);
   const [draftQty, setDraftQty] = useState(1);
   const [reserving, setReserving] = useState(false);
@@ -95,13 +91,27 @@ export function CitizenCatalogView({
     });
   }, [availableItems, searchQuery, priceLimit, selectedDistrict, activeCategory]);
 
-  const openReserveModal = (item: SurplusItem) => {
+  const getCardQty = (item: SurplusItem) => {
+    const raw = cardQtyById[item.id] ?? 1;
+    return Math.min(Math.max(1, raw), Math.max(1, item.availableQty));
+  };
+
+  const setCardQty = (item: SurplusItem, nextQty: number) => {
+    const clamped = Math.min(Math.max(1, nextQty), Math.max(1, item.availableQty));
+    setCardQtyById((prev) => ({ ...prev, [item.id]: clamped }));
+  };
+
+  const openReserveModal = (item: SurplusItem, explicitQty?: number) => {
+    const qty = Math.min(
+      Math.max(1, explicitQty ?? getCardQty(item)),
+      Math.max(1, item.availableQty)
+    );
     if (!isAuthenticated) {
-      onRequireAuthForReserve(item, 1);
+      onRequireAuthForReserve(item, qty);
       return;
     }
     setDraftItem(item);
-    setDraftQty(1);
+    setDraftQty(qty);
     setReserveError(null);
     setConfirmedReservation(null);
   };
@@ -115,7 +125,7 @@ export function CitizenCatalogView({
       setConfirmedReservation(res);
     } catch (err) {
       setReserveError(
-        err instanceof Error ? err.message : 'No pudimos completar tu reserva. Intenta de nuevo.'
+        err instanceof Error ? err.message : 'No pudimos completar tu pedido. Intenta de nuevo.'
       );
     } finally {
       setReserving(false);
@@ -126,16 +136,6 @@ export function CitizenCatalogView({
     setDraftItem(null);
     setConfirmedReservation(null);
     setReserveError(null);
-  };
-
-  const handleSeedClick = async () => {
-    if (!onSeedSamples) return;
-    setSeeding(true);
-    try {
-      await onSeedSamples();
-    } finally {
-      setSeeding(false);
-    }
   };
 
   return (
@@ -433,14 +433,40 @@ export function CitizenCatalogView({
                     </span>
                   </div>
 
-                  <footer>
+                  <footer className="flex items-center gap-gutter-sm">
+                    {!soldOut && (
+                      <div
+                        className="flex items-center gap-1 p-1 rounded bg-surface neu-inset shrink-0"
+                        aria-label={`Cantidad para ${item.title}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setCardQty(item, getCardQty(item) - 1)}
+                          aria-label="Disminuir cantidad"
+                          className="w-9 h-9 rounded bg-surface text-on-surface neu-raised-sm font-title text-title-md"
+                        >
+                          -
+                        </button>
+                        <span className="w-7 text-center font-code text-label-lg text-on-surface tabular-nums">
+                          {getCardQty(item)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCardQty(item, getCardQty(item) + 1)}
+                          aria-label="Aumentar cantidad"
+                          className="w-9 h-9 rounded bg-surface text-on-surface neu-raised-sm font-title text-title-md"
+                        >
+                          +
+                        </button>
+                      </div>
+                    )}
                     <button
                       type="button"
                       disabled={soldOut}
-                      onClick={() => openReserveModal(item)}
-                      className="w-full min-h-[44px] px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
+                      onClick={() => openReserveModal(item, getCardQty(item))}
+                      className="flex-1 min-h-[44px] px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
                     >
-                      <span>{soldOut ? 'Sin stock' : 'Reservar ahora'}</span>
+                      <span>{soldOut ? 'Sin stock' : 'Pedir'}</span>
                     </button>
                   </footer>
                 </div>
@@ -458,16 +484,16 @@ export function CitizenCatalogView({
           </span>
           <h2 className="font-title text-title-lg text-on-surface">
             {availableItems.length === 0
-              ? 'Aún no hay publicaciones activas en Firestore'
+              ? 'Aún no hay alimentos disponibles'
               : 'No encontramos ofertas con ese filtro'}
           </h2>
           <p className="font-body text-body-md text-on-surface-variant max-w-md">
             {availableItems.length === 0
-              ? 'Cuando un comercio publique excedentes aparecerán aquí en tiempo real.'
+              ? 'Cuando una empresa publique excedentes aparecerán aquí en tiempo real.'
               : 'Prueba limpiando la búsqueda o seleccionando todas las categorías disponibles en Lima.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-gutter-sm pt-gutter-xs">
-            {availableItems.length > 0 && (
+          {availableItems.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-gutter-sm pt-gutter-xs">
               <button
                 type="button"
                 onClick={() => {
@@ -480,22 +506,12 @@ export function CitizenCatalogView({
               >
                 Limpiar filtros
               </button>
-            )}
-            {availableItems.length === 0 && canSeedSamples && onSeedSamples && (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={() => void handleSeedClick()}
-                className="min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary disabled:opacity-60"
-              >
-                {seeding ? 'Cargando en Firestore...' : 'Cargar publicaciones de prueba (6)'}
-              </button>
-            )}
-          </div>
+            </div>
+          )}
         </section>
       )}
 
-      {/* Reservation Flow Modal */}
+      {/* Two-Step Order Summary -> Confirmed Pickup Code Modal */}
       {draftItem && (
         <div
           role="dialog"
@@ -509,7 +525,7 @@ export function CitizenCatalogView({
                 <header className="flex items-start justify-between gap-gutter-md">
                   <div className="flex flex-col gap-gutter-xs">
                     <span className="font-label text-label-sm text-primary">
-                      CONFIRMAR RESERVA EN TIENDA
+                      RESUMEN DEL PEDIDO
                     </span>
                     <h2 id="modal-title" className="font-headline text-headline-md text-on-surface">
                       {draftItem.title}
@@ -517,9 +533,10 @@ export function CitizenCatalogView({
                   </div>
                   <button
                     type="button"
+                    disabled={reserving}
                     onClick={closeModal}
                     aria-label="Cerrar ventana"
-                    className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary"
+                    className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                       close
@@ -528,70 +545,94 @@ export function CitizenCatalogView({
                 </header>
 
                 <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
-                  <p className="font-title text-title-md text-on-surface">
-                    {draftItem.businessName}
-                  </p>
-                  <p className="font-body text-body-md text-on-surface-variant">
-                    {draftItem.address} · Recogida: {draftItem.pickupWindow}
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between gap-gutter-md">
-                  <span className="font-label text-label-lg text-on-surface">
-                    Cantidad ({draftItem.unit})
-                  </span>
-                  <div className="flex items-center gap-gutter-sm">
-                    <button
-                      type="button"
-                      onClick={() => setDraftQty((q) => Math.max(1, q - 1))}
-                      aria-label="Disminuir cantidad"
-                      className="w-11 h-11 rounded-full bg-surface text-on-surface neu-raised-sm font-title text-title-lg"
-                    >
-                      -
-                    </button>
-                    <span className="w-8 text-center font-code text-title-lg text-on-surface tabular-nums">
-                      {draftQty}
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">Producto</span>
+                    <span className="font-title text-label-lg text-on-surface text-right">
+                      {draftItem.title}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setDraftQty((q) => Math.min(draftItem.availableQty, q + 1))}
-                      aria-label="Aumentar cantidad"
-                      className="w-11 h-11 rounded-full bg-surface text-on-surface neu-raised-sm font-title text-title-lg"
-                    >
-                      +
-                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Cantidad
+                    </span>
+                    <span className="font-code text-code-md text-on-surface tabular-nums">
+                      {draftQty} {draftItem.unit}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Establecimiento
+                    </span>
+                    <span className="font-body text-body-md text-on-surface text-right">
+                      {draftItem.businessName}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant shrink-0">
+                      Dirección
+                    </span>
+                    <span className="font-body text-label-sm text-on-surface-variant text-right">
+                      {draftItem.address} · {draftItem.district}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Horario de recogida
+                    </span>
+                    <span className="font-code text-code-md text-on-surface tabular-nums">
+                      {draftItem.pickupWindow}
+                    </span>
                   </div>
                 </div>
 
                 <div className="flex items-center justify-between pt-gutter-sm border-t border-outline-variant">
                   <span className="font-body text-body-md text-on-surface-variant">
-                    Total a pagar al recoger
+                    {draftItem.mode === 'DONACION' ? 'Total' : 'Total a pagar al recoger'}
                   </span>
                   <span className="font-headline text-headline-md text-primary tabular-nums">
-                    S/ {(draftItem.recuperativePrice * draftQty).toFixed(2)}
+                    {draftItem.mode === 'DONACION'
+                      ? 'Gratis'
+                      : `S/ ${(draftItem.recuperativePrice * draftQty).toFixed(2)}`}
                   </span>
                 </div>
 
+                <p className="font-body text-label-sm text-on-surface-variant">
+                  Tu pedido recién se registrará cuando pulses «Confirmar pedido».
+                </p>
+
                 {reserveError && (
-                  <p className="font-label text-label-sm text-danger p-gutter-sm rounded bg-surface neu-inset">
+                  <p
+                    role="alert"
+                    className="font-label text-label-sm text-danger p-gutter-sm rounded bg-surface neu-inset"
+                  >
                     {reserveError}
                   </p>
                 )}
 
-                <button
-                  type="button"
-                  disabled={reserving}
-                  onClick={() => void handleConfirm()}
-                  className="w-full min-h-[48px] px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
-                >
-                  {reserving ? 'Procesando reserva...' : 'Confirmar reserva'}
-                </button>
+                <div className="flex items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={closeModal}
+                    className="min-h-[48px] px-gutter-lg rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm hover:text-primary disabled:opacity-60"
+                  >
+                    Volver
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={() => void handleConfirm()}
+                    className="flex-1 min-h-[48px] px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
+                  >
+                    {reserving ? 'Confirmando pedido...' : 'Confirmar pedido'}
+                  </button>
+                </div>
               </>
             ) : (
               <>
                 <header className="flex items-start justify-between gap-gutter-md">
                   <div className="flex flex-col gap-gutter-xs">
-                    <span className="font-label text-label-sm text-primary">RESERVA CONFIRMADA</span>
+                    <span className="font-label text-label-sm text-primary">PEDIDO CONFIRMADO</span>
                     <h2 id="modal-title" className="font-headline text-headline-md text-on-surface">
                       Código de recogida
                     </h2>
@@ -610,7 +651,7 @@ export function CitizenCatalogView({
 
                 <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col items-center gap-gutter-xs text-center">
                   <span className="font-body text-body-md text-on-surface-variant">
-                    Muestra este código en caja:
+                    Muestra este código en el establecimiento:
                   </span>
                   <span className="font-code text-headline-lg text-primary tabular-nums">
                     {confirmedReservation.pickupCode}
@@ -630,7 +671,9 @@ export function CitizenCatalogView({
                       Recogida: {confirmedReservation.pickupWindow}
                     </span>
                     <span className="font-title text-title-lg text-primary tabular-nums">
-                      S/ {confirmedReservation.totalPrice.toFixed(2)}
+                      {confirmedReservation.mode === 'DONACION'
+                        ? 'Gratis'
+                        : `S/ ${confirmedReservation.totalPrice.toFixed(2)}`}
                     </span>
                   </div>
                 </div>

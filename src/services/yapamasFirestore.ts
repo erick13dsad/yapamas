@@ -16,8 +16,8 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { IMAGES, LIMA_DISTRICTS } from '../data/mockData';
+import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import { LIMA_DISTRICTS } from '../data/mockData';
 import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -95,13 +95,6 @@ export interface ManualPublicationInput {
   foto_url: string;
   declaracion_conservacion: boolean;
 }
-
-const DEFAULT_IMAGES_BY_CATEGORY: Record<FoodCategory, string> = {
-  panaderia: IMAGES.panFrances,
-  frutas: IMAGES.canastaFrutas,
-  comidas: IMAGES.menuCriollo,
-  lacteos: IMAGES.quesoYogurt,
-};
 
 function clampStr(value: string, max: number, fallback = ''): string {
   const clean = value.trim();
@@ -456,7 +449,7 @@ export async function registerCitizenProfileInFirestore(
       uid: input.uid,
       nombre: clampStr(input.nombre, 120, 'Ciudadano Yapamas'),
       email: clampStr(input.email, 160, 'usuario@yapamas.pe'),
-      foto_url: clampStr(input.fotoUrl || '', 500, ''),
+      foto_url: '',
       roles: ['ciudadano'],
       distrito: clampStr(input.distrito, 80, 'Surquillo'),
       estado: 'ACTIVO',
@@ -470,17 +463,17 @@ export async function registerCitizenProfileInFirestore(
 
 /**
  * Users can ONLY edit their basic citizen profile fields (nombre, distrito, foto_url).
- * Firestore Security Rules strictly block edits to roles or estado.
+ * Profile photos are disabled by design; foto_url is always stored as empty string.
  */
 export async function updateBasicCitizenProfileInFirestore(
   uid: string,
-  input: { nombre: string; distrito: string; fotoUrl: string }
+  input: { nombre: string; distrito: string; fotoUrl?: string }
 ): Promise<void> {
   try {
     await updateDoc(doc(db, 'users', uid), {
       nombre: clampStr(input.nombre, 120, 'Ciudadano Yapamas'),
       distrito: clampStr(input.distrito, 80, 'Surquillo'),
-      foto_url: clampStr(input.fotoUrl || '', 500, ''),
+      foto_url: '',
       actualizado_en: serverTimestamp(),
     });
   } catch (error) {
@@ -488,24 +481,74 @@ export async function updateBasicCitizenProfileInFirestore(
   }
 }
 
+function formatStorageUploadError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'storage/unauthorized' || msg.includes('storage/unauthorized')) {
+    return 'No se pudo subir la foto: permisos insuficientes en Firebase Storage. Verifica que tu sesión esté activa y que las reglas storage.rules estén desplegadas.';
+  }
+  if (code === 'storage/canceled') {
+    return 'La subida de la fotografía fue cancelada.';
+  }
+  if (code === 'storage/quota-exceeded') {
+    return 'No se pudo subir la foto: se excedió la cuota de Firebase Storage.';
+  }
+  if (code === 'storage/retry-limit-exceeded') {
+    return 'No se pudo subir la foto por demora en la red. Verifica tu conexión e intenta nuevamente.';
+  }
+  return `No se pudo subir la fotografía a Firebase Storage: ${msg || 'error desconocido'}.`;
+}
+
 export async function uploadPublicationPhoto(
   uid: string,
-  file: File,
-  fallbackCategory: FoodCategory
-): Promise<{ url: string; uploadedToStorage: boolean }> {
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
-  const storageRef = ref(storage, `publications/${uid}/${Date.now()}_${safeName}`);
-  try {
-    await uploadBytes(storageRef, file, { contentType: file.type || 'image/jpeg' });
-    const url = await getDownloadURL(storageRef);
-    return { url, uploadedToStorage: true };
-  } catch (err) {
-    console.warn('Storage upload fallback triggered:', err);
-    return {
-      url: DEFAULT_IMAGES_BY_CATEGORY[fallbackCategory],
-      uploadedToStorage: false,
-    };
+  fileOrBlob: Blob,
+  originalName: string,
+  onProgress?: (percent: number) => void
+): Promise<{ url: string; uploadedToStorage: true }> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Debes iniciar sesión con tu cuenta de empresa para subir fotografías.');
   }
+  const safeBase = (originalName || 'excedente.jpg')
+    .replace(/\.[^.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48);
+  const storagePath = `publications/${uid}/${Date.now()}_${safeBase || 'foto'}.jpg`;
+  const storageRef = ref(storage, storagePath);
+
+  return new Promise((resolve, reject) => {
+    const uploadTask = uploadBytesResumable(storageRef, fileOrBlob, {
+      contentType: fileOrBlob.type || 'image/jpeg',
+      cacheControl: 'public,max-age=86400',
+    });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        if (snapshot.totalBytes > 0 && onProgress) {
+          const pct = Math.min(100, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
+          onProgress(pct);
+        }
+      },
+      (err) => {
+        console.error('[storage] Publication photo upload failed:', { storagePath, err });
+        reject(new Error(formatStorageUploadError(err)));
+      },
+      async () => {
+        try {
+          const url = await getDownloadURL(uploadTask.snapshot.ref);
+          onProgress?.(100);
+          resolve({ url, uploadedToStorage: true });
+        } catch (urlErr) {
+          console.error('[storage] Failed to retrieve download URL:', urlErr);
+          reject(new Error(formatStorageUploadError(urlErr)));
+        }
+      }
+    );
+  });
 }
 
 export function mapPublicationDocToSurplusItem(
@@ -567,7 +610,7 @@ export function mapPublicationDocToSurplusItem(
     recuperativePrice: rec,
     discountPercent: discount,
     pickupWindow: `${from}–${to}`,
-    imageUrl: String(data.foto_url || DEFAULT_IMAGES_BY_CATEGORY[category]),
+    imageUrl: String(data.foto_url || ''),
     imageAlt: producto,
     status: (data.estado as SurplusItem['status']) || 'AVAILABLE',
     priorityLabel:
@@ -586,6 +629,7 @@ export function mapPublicationDocToSurplusItem(
 }
 
 export function mapReservationDoc(docId: string, data: Record<string, unknown>): Reservation {
+  const createdAtMs = data.creado_en instanceof Timestamp ? data.creado_en.toMillis() : 0;
   return {
     id: docId,
     itemId: String(data.publication_id || ''),
@@ -608,6 +652,7 @@ export function mapReservationDoc(docId: string, data: Record<string, unknown>):
         ? 'CANCELLED'
         : 'CONFIRMED',
     createdAt: formatFirestoreDate(data.creado_en),
+    createdAtMs,
   };
 }
 
@@ -751,11 +796,7 @@ export async function createManualPublicationInFirestore(
     precio_recuperativo: rec,
     recogida_desde: clampStr(input.recogida_desde, 10, '18:00'),
     recogida_hasta: clampStr(input.recogida_hasta, 10, '20:30'),
-    foto_url: clampStr(
-      input.foto_url || DEFAULT_IMAGES_BY_CATEGORY[input.categoria],
-      1000,
-      DEFAULT_IMAGES_BY_CATEGORY[input.categoria]
-    ),
+    foto_url: clampStr(input.foto_url || '', 1000, ''),
     estado: 'AVAILABLE' as const,
     actualizado_en: serverTimestamp(),
   };
@@ -777,165 +818,6 @@ export async function createManualPublicationInFirestore(
   }
 }
 
-export async function seedSamplePublicationsInFirestore(
-  ownerUid: string,
-  business: BusinessRecord
-): Promise<{ total: number; donationIds: string[] }> {
-  const samples: ManualPublicationInput[] = [
-    {
-      producto: 'Pack Pan Francés (12 u.)',
-      categoria: 'panaderia',
-      categoria_label: 'Panadería',
-      modalidad: 'VENTA',
-      unidad: 'packs',
-      cantidad_total: 6,
-      peso_unitario_g: 540,
-      precio_original: 15.0,
-      precio_recuperativo: 7.5,
-      recogida_desde: '19:00',
-      recogida_hasta: '21:00',
-      foto_url: IMAGES.panFrances,
-      declaracion_conservacion: true,
-    },
-    {
-      producto: 'Canasta Frutas de Estación (2 kg)',
-      categoria: 'frutas',
-      categoria_label: 'Frutas y Verduras',
-      modalidad: 'VENTA',
-      unidad: 'canastas',
-      cantidad_total: 4,
-      peso_unitario_g: 2000,
-      precio_original: 18.0,
-      precio_recuperativo: 9.0,
-      recogida_desde: '18:30',
-      recogida_hasta: '20:30',
-      foto_url: IMAGES.canastaFrutas,
-      declaracion_conservacion: true,
-    },
-    {
-      producto: 'Menú Criollo: Arroz c/ Pollo',
-      categoria: 'comidas',
-      categoria_label: 'Comida Preparada',
-      modalidad: 'VENTA',
-      unidad: 'porciones',
-      cantidad_total: 3,
-      peso_unitario_g: 480,
-      precio_original: 22.0,
-      precio_recuperativo: 10.0,
-      recogida_desde: '16:00',
-      recogida_hasta: '18:00',
-      foto_url: IMAGES.menuCriollo,
-      declaracion_conservacion: true,
-    },
-    {
-      producto: 'Pack Yogurt Natural y Queso Fresco',
-      categoria: 'lacteos',
-      categoria_label: 'Lácteos',
-      modalidad: 'VENTA',
-      unidad: 'packs',
-      cantidad_total: 5,
-      peso_unitario_g: 750,
-      precio_original: 24.0,
-      precio_recuperativo: 11.0,
-      recogida_desde: '19:00',
-      recogida_hasta: '21:00',
-      foto_url: IMAGES.quesoYogurt,
-      declaracion_conservacion: true,
-    },
-    {
-      producto: 'Pan francés del día (12 kg)',
-      categoria: 'panaderia',
-      categoria_label: 'Panadería',
-      modalidad: 'DONACION',
-      unidad: 'kg',
-      cantidad_total: 12,
-      peso_unitario_g: 1000,
-      precio_original: 60.0,
-      precio_recuperativo: 0,
-      recogida_desde: '19:00',
-      recogida_hasta: '21:00',
-      foto_url: IMAGES.panExcedente,
-      declaracion_conservacion: true,
-    },
-    {
-      producto: 'Frutas y verduras surtidas (15 kg)',
-      categoria: 'frutas',
-      categoria_label: 'Frutas y Verduras',
-      modalidad: 'DONACION',
-      unidad: 'kg',
-      cantidad_total: 15,
-      peso_unitario_g: 1000,
-      precio_original: 72.0,
-      precio_recuperativo: 0,
-      recogida_desde: '18:30',
-      recogida_hasta: '20:30',
-      foto_url: IMAGES.canastaFrutas,
-      declaracion_conservacion: true,
-    },
-  ];
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'public_businesses', business.id), {
-    nombre: clampStr(business.nombre, 120, 'Panadería El Trigal'),
-    rubro: clampStr(business.rubro || 'Panadería', 80, 'Panadería'),
-    distrito: clampStr(business.distrito, 80, 'Surquillo'),
-    direccion: clampStr(business.direccion, 200, 'Jr. Dante 420, Surquillo'),
-    lat: business.lat,
-    lng: business.lng,
-    estado: business.estado,
-    actualizado_en: serverTimestamp(),
-  });
-
-  const donationIds: string[] = [];
-
-  for (const s of samples) {
-    const refDoc = doc(collection(db, 'publications'));
-    const publicRefDoc = doc(db, 'public_publications', refDoc.id);
-    if (s.modalidad === 'DONACION') {
-      donationIds.push(refDoc.id);
-    }
-    const commonPublic = {
-      business_id: business.id,
-      business_name: clampStr(business.nombre, 120, 'Panadería El Trigal'),
-      district: clampStr(business.distrito, 80, 'Surquillo'),
-      address: clampStr(business.direccion, 200, 'Jr. Dante 420, Surquillo'),
-      lat: business.lat,
-      lng: business.lng,
-      producto: s.producto,
-      categoria: s.categoria,
-      categoria_label: s.categoria_label,
-      modalidad: s.modalidad,
-      unidad: s.unidad,
-      cantidad_total: s.cantidad_total,
-      cantidad_reservada: 0,
-      cantidad_entregada: 0,
-      peso_unitario_g: s.peso_unitario_g,
-      precio_original: s.precio_original,
-      precio_recuperativo: s.precio_recuperativo,
-      recogida_desde: s.recogida_desde,
-      recogida_hasta: s.recogida_hasta,
-      foto_url: s.foto_url,
-      estado: 'AVAILABLE' as const,
-      actualizado_en: serverTimestamp(),
-    };
-
-    batch.set(refDoc, {
-      ...commonPublic,
-      owner_uid: ownerUid,
-      declaracion_conservacion: true,
-      creado_en: serverTimestamp(),
-    });
-    batch.set(publicRefDoc, commonPublic);
-  }
-
-  try {
-    await batch.commit();
-    return { total: samples.length, donationIds };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'publications');
-  }
-}
-
 export async function reservePublicationTransaction(
   publicationId: string,
   requestedQty: number,
@@ -947,23 +829,19 @@ export async function reservePublicationTransaction(
 
   const pubRef = doc(db, 'publications', publicationId);
   const publicPubRef = doc(db, 'public_publications', publicationId);
-  const resId = `${publicationId}_${user.uid}`;
-  const resRef = doc(db, 'reservations', resId);
+  // Unique ID per order so users can reserve again after cancelling, picking up, or ordering extra units
+  const resRef = doc(collection(db, 'reservations'));
+  const resId = resRef.id;
   const pickupCode = generatePickupCode();
 
   try {
     return await runTransaction(db, async (tx) => {
-      const [pubSnap, publicPubSnap, existingRes] = await Promise.all([
+      const [pubSnap, publicPubSnap] = await Promise.all([
         tx.get(pubRef),
         tx.get(publicPubRef),
-        tx.get(resRef),
       ]);
       if (!pubSnap.exists()) {
         throw new Error('La publicación ya no existe.');
-      }
-
-      if (existingRes.exists()) {
-        throw new Error('Ya registraste una reserva para esta publicación (no se permiten duplicados).');
       }
 
       const p = pubSnap.data();
@@ -1031,6 +909,7 @@ export async function reservePublicationTransaction(
       tx.update(pubRef, {
         cantidad_reservada: newReserved,
         estado: nextStatus,
+        last_reservation_id: resId,
         actualizado_en: serverTimestamp(),
       });
 
@@ -1059,6 +938,7 @@ export async function reservePublicationTransaction(
         pickupCode,
         status: 'CONFIRMED',
         createdAt: 'Hoy · Ahora',
+        createdAtMs: Date.now(),
       };
     });
   } catch (error) {
@@ -1096,6 +976,7 @@ export async function cancelReservationTransaction(reservationId: string): Promi
       tx.update(pubRef, {
         cantidad_reservada: newReserved,
         estado: 'AVAILABLE',
+        last_reservation_id: reservationId,
         actualizado_en: serverTimestamp(),
       });
 
@@ -1610,7 +1491,7 @@ export async function createAiLogInFirestore(input: CreateAiLogInput): Promise<s
       uid: input.uid,
       business_id: clampStr(input.businessId || input.uid, 128, input.uid),
       endpoint: '/api/ia/analizar-foto',
-      modelo: clampStr(input.modelo || 'gemini-4-hydrogen', 60, 'gemini-4-hydrogen'),
+      modelo: clampStr(input.modelo || 'gemini', 60, 'gemini'),
       estado: input.estado,
       tiene_audio: Boolean(input.tieneAudio),
       items_detectados: Math.max(0, Math.min(20, Math.floor(Number(input.itemsDetectados || 0)))),
@@ -1624,7 +1505,7 @@ export async function createAiLogInFirestore(input: CreateAiLogInput): Promise<s
     });
     return logRef.id;
   } catch (err) {
-    console.warn('Could not persist ai_logs entry:', err);
+    console.error('[ai_logs] Could not persist ai_logs entry:', err);
     return null;
   }
 }
@@ -1640,7 +1521,7 @@ export async function updateAiLogPublishedCount(
       publicaciones_creadas: safeCount,
     });
   } catch (err) {
-    console.warn('Could not update ai_logs publicaciones_creadas:', err);
+    console.error('[ai_logs] Could not update publicaciones_creadas:', err);
   }
 }
 
@@ -1669,7 +1550,7 @@ export async function loadRecentAiLogs(isAdmin: boolean, uid: string): Promise<A
               : data.endpoint === '/api/ia/explicar-donacion'
               ? '/api/ia/explicar-donacion'
               : '/api/ia/analizar-foto',
-          modelo: String(data.modelo || 'gemini-4-hydrogen'),
+          modelo: String(data.modelo || 'desconocido'),
           estado:
             data.estado === 'SUCCESS'
               ? 'SUCCESS'
@@ -1922,181 +1803,9 @@ export async function loadActiveOrganizationsDirectoryForMap(): Promise<MapOrgan
         };
       })
       .filter((o) => Number.isFinite(o.lat) && Number.isFinite(o.lng));
-  } catch {
+  } catch (err) {
+    console.error('[map] Failed loading organizations_directory:', err);
     return [];
-  }
-}
-
-export interface DemoMidisSeedResult {
-  totalSeeded: number;
-  preservedClaims: number;
-  codes: string[];
-}
-
-const DEMO_LIMA_OLLAS: Array<{
-  codigo: string;
-  nombre: string;
-  direccion: string;
-  distrito: string;
-  ubigeo: string;
-  beneficiarios: number;
-  lat: number | null;
-  lng: number | null;
-  aproximada: boolean;
-}> = [
-  {
-    codigo: 'OC-LIM-001',
-    nombre: 'Olla Común Virgen del Carmen de Surquillo',
-    direccion: 'Jr. San Diego 318, Surquillo',
-    distrito: 'Surquillo',
-    ubigeo: '150141',
-    beneficiarios: 65,
-    lat: -12.1112,
-    lng: -77.0185,
-    aproximada: false,
-  },
-  {
-    codigo: 'OC-LIM-002',
-    nombre: 'Olla Común Vecinos Solidarios Miraflores',
-    direccion: 'Calle Cantuarias 245, Miraflores',
-    distrito: 'Miraflores',
-    ubigeo: '150122',
-    beneficiarios: 48,
-    lat: -12.1191,
-    lng: -77.0345,
-    aproximada: false,
-  },
-  {
-    codigo: 'OC-LIM-003',
-    nombre: 'Olla Común Nuevo Amanecer SJL',
-    direccion: 'Mz. B Lt. 14 A.H. Bayóvar, San Juan de Lurigancho',
-    distrito: 'San Juan de Lurigancho',
-    ubigeo: '150132',
-    beneficiarios: 95,
-    lat: null,
-    lng: null,
-    aproximada: true,
-  },
-  {
-    codigo: 'OC-LIM-004',
-    nombre: 'Olla Común Manos Unidas VES',
-    direccion: 'Sector 2 Grupo 15 Mz. F, Villa El Salvador',
-    distrito: 'Villa El Salvador',
-    ubigeo: '150142',
-    beneficiarios: 82,
-    lat: null,
-    lng: null,
-    aproximada: true,
-  },
-  {
-    codigo: 'OC-LIM-005',
-    nombre: 'Olla Común Corazón de Ate',
-    direccion: 'Av. Nicolás Ayllón 5120, Ate',
-    distrito: 'Ate',
-    ubigeo: '150103',
-    beneficiarios: 74,
-    lat: -12.0272,
-    lng: -76.9182,
-    aproximada: false,
-  },
-  {
-    codigo: 'OC-LIM-006',
-    nombre: 'Olla Común Esperanza de Comas',
-    direccion: 'Jr. Puno 410 Collique, Comas',
-    distrito: 'Comas',
-    ubigeo: '150110',
-    beneficiarios: 68,
-    lat: null,
-    lng: null,
-    aproximada: true,
-  },
-  {
-    codigo: 'OC-LIM-007',
-    nombre: 'Olla Común Santa Rosa de Lince',
-    direccion: 'Jr. Bernardo Alcedo 520, Lince',
-    distrito: 'Lince',
-    ubigeo: '150116',
-    beneficiarios: 52,
-    lat: -12.0842,
-    lng: -77.0361,
-    aproximada: false,
-  },
-  {
-    codigo: 'OC-LIM-008',
-    nombre: 'Olla Común Brisas de Chorrillos',
-    direccion: 'Av. Defensores del Morro 1820, Chorrillos',
-    distrito: 'Chorrillos',
-    ubigeo: '150108',
-    beneficiarios: 79,
-    lat: null,
-    lng: null,
-    aproximada: true,
-  },
-];
-
-/**
- * Admin-only quick demo seed: populates 8 representative Lima Metropolitana ollas comunes
- * (`OC-LIM-001`..`OC-LIM-008`) in `midis_ollas_padron`, mixing confirmed coordinates and
- * approximate (null-coordinate) entries to test automatic geocoding and approximate map badges.
- * Idempotently preserves existing claims if a code was already claimed.
- */
-export async function seedDemoMidisOllasInFirestore(): Promise<DemoMidisSeedResult> {
-  const nowIso = new Date().toISOString();
-  const batch = writeBatch(db);
-  let preservedClaims = 0;
-
-  try {
-    for (const row of DEMO_LIMA_OLLAS) {
-      const refDoc = doc(db, 'midis_ollas_padron', row.codigo);
-      const existingSnap = await getDoc(refDoc);
-      const existing = existingSnap.exists() ? existingSnap.data() : null;
-      const reclaimedUid =
-        existing && typeof existing.reclamado_por_uid === 'string' && existing.reclamado_por_uid
-          ? existing.reclamado_por_uid
-          : null;
-      const reclaimedAt =
-        reclaimedUid && existing?.reclamado_en ? existing.reclamado_en : null;
-      const revokedByAdmin = Boolean(existing?.revocada_por_admin ?? false);
-      if (reclaimedUid) preservedClaims += 1;
-
-      const normalizeText = (v: string) =>
-        v
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toUpperCase()
-          .trim();
-
-      batch.set(refDoc, {
-        codigo_olla_comun: row.codigo,
-        nombre: row.nombre,
-        nombre_normalizado: normalizeText(row.nombre),
-        direccion: row.direccion,
-        departamento: 'LIMA',
-        provincia: 'LIMA',
-        distrito: row.distrito,
-        distrito_normalizado: normalizeText(row.distrito),
-        ubigeo: row.ubigeo,
-        estado: 'ACTIVO',
-        beneficiarios_padron: row.beneficiarios,
-        lat: row.lat,
-        lng: row.lng,
-        ubicacion_aproximada: row.aproximada,
-        fuente: 'DEMO_SEED_LIMA',
-        importado_en: nowIso,
-        reclamado_por_uid: reclaimedUid,
-        reclamado_en: reclaimedAt,
-        revocada_por_admin: revokedByAdmin,
-      });
-    }
-
-    await batch.commit();
-    return {
-      totalSeeded: DEMO_LIMA_OLLAS.length,
-      preservedClaims,
-      codes: DEMO_LIMA_OLLAS.map((o) => o.codigo),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'midis_ollas_padron');
   }
 }
 

@@ -17,8 +17,9 @@ interface OllaPanelViewProps {
   businesses?: MapBusinessPin[];
   activeReservations: Reservation[];
   historyReservations: Reservation[];
+  allReservations?: Reservation[];
   loading: boolean;
-  onReserveDonation: (item: SurplusItem) => Promise<Reservation>;
+  onReserveDonation: (item: SurplusItem, quantity: number) => Promise<Reservation>;
   onCancelReservation: (reservationId: string) => Promise<void>;
   onConfirmOrganizationLocation?: (input: {
     direccion: string;
@@ -34,13 +35,20 @@ export function OllaPanelView({
   businesses = [],
   activeReservations,
   historyReservations,
+  allReservations,
   loading,
   onReserveDonation,
   onCancelReservation,
   onConfirmOrganizationLocation,
 }: OllaPanelViewProps) {
-  const [reservingId, setReservingId] = useState<string | null>(null);
+  const [draftDonation, setDraftDonation] = useState<SurplusItem | null>(null);
+  const [draftQty, setDraftQty] = useState(1);
+  const [reserving, setReserving] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [confirmedDonationRes, setConfirmedDonationRes] = useState<Reservation | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Reservation | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'CONFIRMED' | 'PICKED_UP' | 'CANCELLED'>('ALL');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showPinEditor, setShowPinEditor] = useState(false);
@@ -134,19 +142,29 @@ export function OllaPanelView({
     }
   };
 
-  const handleReserve = async (don: SurplusItem) => {
+  const openDonationSummary = (don: SurplusItem) => {
     setFeedback(null);
     setErrorMsg(null);
-    setReservingId(don.id);
+    setModalError(null);
+    setConfirmedDonationRes(null);
+    setDraftDonation(don);
+    setDraftQty(Math.max(1, don.availableQty));
+  };
+
+  const handleConfirmDonationOrder = async () => {
+    if (!draftDonation) return;
+    setModalError(null);
+    setReserving(true);
     try {
-      const created = await onReserveDonation(don);
+      const created = await onReserveDonation(draftDonation, draftQty);
+      setConfirmedDonationRes(created);
       setFeedback(`Donación reservada con código ${created.pickupCode}.`);
     } catch (err) {
-      setErrorMsg(
+      setModalError(
         err instanceof Error ? err.message : 'No pudimos reservar esta donación.'
       );
     } finally {
-      setReservingId(null);
+      setReserving(false);
     }
   };
 
@@ -156,6 +174,7 @@ export function OllaPanelView({
     setCancellingId(res.id);
     try {
       await onCancelReservation(res.id);
+      setCancelTarget(null);
       setFeedback(`Reserva ${res.pickupCode} cancelada y stock liberado.`);
     } catch (err) {
       setErrorMsg(
@@ -165,6 +184,16 @@ export function OllaPanelView({
       setCancellingId(null);
     }
   };
+
+  const combinedReservations = useMemo(() => {
+    const base = allReservations ?? [...activeReservations, ...historyReservations];
+    return [...base].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  }, [allReservations, activeReservations, historyReservations]);
+
+  const filteredOllaReservations = useMemo(() => {
+    if (historyFilter === 'ALL') return combinedReservations;
+    return combinedReservations.filter((r) => r.status === historyFilter);
+  }, [combinedReservations, historyFilter]);
 
   return (
     <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin py-gutter-md md:py-section flex flex-col gap-gutter-md md:gap-gutter-xl">
@@ -333,8 +362,8 @@ export function OllaPanelView({
         onQuickReserve={
           !isRevoked
             ? (item) => {
-                if (!activeIds.has(item.id) && item.availableQty > 0) {
-                  void handleReserve(item);
+                if (item.availableQty > 0 && item.status === 'AVAILABLE') {
+                  openDonationSummary(item);
                 }
               }
             : undefined
@@ -373,7 +402,6 @@ export function OllaPanelView({
                 const don = scored.item;
                 const soldOut = don.availableQty <= 0 || don.status !== 'AVAILABLE';
                 const alreadyMine = activeIds.has(don.id);
-                const busy = reservingId === don.id;
                 const explanation = aiExplanations[don.id];
                 const explainErr = aiExplainErrors[don.id];
                 const isExplaining = explainingId === don.id;
@@ -496,31 +524,36 @@ export function OllaPanelView({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-gutter-sm pt-gutter-xs">
-                        <span className="font-title text-title-md text-primary">
-                          Donación gratuita (S/ 0.00)
-                        </span>
+                        <div className="flex flex-col">
+                          <span className="font-title text-title-md text-primary">
+                            Donación gratuita (S/ 0.00)
+                          </span>
+                          {alreadyMine && !soldOut && (
+                            <span className="font-label text-label-sm text-success">
+                              Ya tienes una reserva activa · aún hay stock disponible
+                            </span>
+                          )}
+                        </div>
                         <button
                           type="button"
-                          disabled={soldOut || alreadyMine || busy || isRevoked}
-                          onClick={() => void handleReserve(don)}
+                          disabled={soldOut || isRevoked}
+                          onClick={() => openDonationSummary(don)}
                           className={`w-full sm:w-auto min-h-[44px] px-gutter-lg rounded font-label text-label-lg disabled:opacity-60 ${
                             isRevoked
                               ? 'bg-danger text-on-danger'
-                              : soldOut || alreadyMine
-                              ? 'bg-success text-on-success'
+                              : soldOut
+                              ? 'bg-surface-variant text-on-surface-variant'
                               : 'bg-primary text-on-primary neu-primary hover:brightness-110'
                           }`}
                         >
                           <span>
                             {isRevoked
                               ? 'Acceso revocado'
-                              : busy
-                              ? 'Reservando...'
-                              : alreadyMine
-                              ? 'Reservada por ti'
                               : soldOut
-                              ? 'Ya reservada'
-                              : 'Reservar donación'}
+                              ? alreadyMine
+                                ? 'Reservada por ti'
+                                : 'Sin stock'
+                              : 'Pedir donación'}
                           </span>
                         </button>
                       </div>
@@ -545,99 +578,334 @@ export function OllaPanelView({
           )}
         </section>
 
-        {/* Right (5 cols): Active Reservations & Reception Confirmation */}
+        {/* Right (5 cols): Filterable Donation Orders & History */}
         <div id="recepcion" className="lg:col-span-5 flex flex-col gap-gutter-lg">
           <section
-            aria-label="Reservas activas por recoger"
+            aria-label="Pedidos de donaciones de la olla común"
             className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md"
           >
-            <header className="flex items-center justify-between gap-gutter-sm">
+            <header className="flex items-center justify-between gap-gutter-sm flex-wrap">
               <h2 className="font-headline text-title-lg text-on-surface">
-                Por recoger en tienda
+                Mis pedidos de donación
               </h2>
               <span className="h-7 inline-flex items-center px-gutter-sm rounded-full bg-warning text-on-warning font-label text-label-sm tabular-nums">
                 {activeReservations.length}{' '}
-                {activeReservations.length === 1 ? 'activa' : 'activas'}
+                {activeReservations.length === 1 ? 'por recoger' : 'por recoger'}
               </span>
             </header>
 
+            <div className="flex flex-wrap gap-gutter-xs" role="group" aria-label="Filtrar pedidos por estado">
+              {(
+                [
+                  { id: 'ALL', label: 'Todos' },
+                  { id: 'CONFIRMED', label: 'Confirmado' },
+                  { id: 'PICKED_UP', label: 'Recogido' },
+                  { id: 'CANCELLED', label: 'Cancelado' },
+                ] as const
+              ).map((tab) => {
+                const active = historyFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setHistoryFilter(tab.id)}
+                    className={`min-h-[34px] px-gutter-sm rounded-full font-label text-label-sm ${
+                      active
+                        ? 'bg-primary text-on-primary neu-raised-sm'
+                        : 'bg-surface text-on-surface-variant neu-inset hover:text-primary'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="flex flex-col gap-gutter-md">
-              {activeReservations.length > 0 ? (
-                activeReservations.map((res) => {
+              {filteredOllaReservations.length > 0 ? (
+                filteredOllaReservations.map((res) => {
                   const busy = cancellingId === res.id;
+                  const statusLabel =
+                    res.status === 'CONFIRMED'
+                      ? 'Confirmado'
+                      : res.status === 'PICKED_UP'
+                      ? 'Recogido'
+                      : 'Cancelado';
+                  const statusClass =
+                    res.status === 'CONFIRMED'
+                      ? 'bg-warning text-on-warning'
+                      : res.status === 'PICKED_UP'
+                      ? 'bg-success text-on-success'
+                      : 'bg-surface-variant text-on-surface-variant';
                   return (
                     <article
                       key={res.id}
                       className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm"
                     >
-                      <div className="flex items-center justify-between gap-gutter-sm">
+                      <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
                         <span className="font-code text-code-md text-primary tabular-nums">
                           {res.pickupCode}
                         </span>
-                        <span className="font-code text-code-md text-on-surface-variant tabular-nums">
-                          {res.pickupWindow}
+                        <span
+                          className={`h-6 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm ${statusClass}`}
+                        >
+                          {statusLabel}
                         </span>
                       </div>
                       <p className="font-title text-title-md text-on-surface">
-                        {res.itemTitle} · {res.businessName}
+                        {res.itemTitle} ({res.quantity} {res.unitLabel})
                       </p>
                       <p className="font-body text-body-md text-on-surface-variant">
-                        Presenta este código al recoger en el establecimiento; la empresa dueña
-                        confirmará la entrega en caja.
+                        {res.businessName} · {res.address}
                       </p>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleCancel(res)}
-                        className="w-full min-h-[44px] px-gutter-md rounded bg-surface text-danger font-label text-label-lg neu-raised-sm disabled:opacity-60"
-                      >
-                        {busy ? 'Cancelando...' : 'Cancelar reserva'}
-                      </button>
+                      <div className="flex items-center justify-between gap-gutter-xs flex-wrap font-code text-label-sm text-on-surface-variant tabular-nums">
+                        <span>Recogida: {res.pickupWindow}</span>
+                        <span>{res.createdAt}</span>
+                      </div>
+                      {res.status === 'CONFIRMED' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setCancelTarget(res)}
+                          className="w-full min-h-[42px] px-gutter-md rounded bg-surface text-danger font-label text-label-sm neu-raised-sm disabled:opacity-60"
+                        >
+                          {busy ? 'Cancelando...' : 'Cancelar pedido'}
+                        </button>
+                      )}
                     </article>
                   );
                 })
               ) : (
                 <p className="font-body text-body-md text-on-surface-variant">
-                  No tienes donaciones pendientes por recoger.
+                  {combinedReservations.length === 0
+                    ? 'Aún no tienes pedidos de donación registrados.'
+                    : 'No hay pedidos con este estado.'}
                 </p>
               )}
             </div>
           </section>
-
-          <section
-            aria-label="Historial de recepciones"
-            className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md"
-          >
-            <h2 className="font-headline text-title-lg text-on-surface">Historial reciente</h2>
-            {historyReservations.length > 0 ? (
-              <div className="flex flex-col gap-gutter-sm">
-                {historyReservations.map((hist) => (
-                  <div
-                    key={hist.id}
-                    className="p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm"
-                  >
-                    <div className="flex flex-col min-w-0">
-                      <span className="font-title text-title-md text-on-surface truncate">
-                        {hist.itemTitle}
-                      </span>
-                      <span className="font-body text-body-md text-on-surface-variant truncate">
-                        {hist.createdAt} · {hist.businessName}
-                      </span>
-                    </div>
-                    <span className="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm shrink-0">
-                      Recibido
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="font-body text-body-md text-on-surface-variant">
-                Aún no registras recepciones confirmadas.
-              </p>
-            )}
-          </section>
         </div>
       </div>
+
+      {/* Two-Step Donation Order Summary Modal */}
+      {draftDonation && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="olla-order-modal-title"
+          className="fixed inset-0 z-50 bg-on-surface/40 flex items-center justify-center p-gutter-md"
+        >
+          <div className="w-full max-w-md p-gutter-xl rounded-lg bg-surface neu-raised flex flex-col gap-gutter-md">
+            {!confirmedDonationRes ? (
+              <>
+                <header className="flex items-start justify-between gap-gutter-md">
+                  <div className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-sm text-primary">
+                      RESUMEN DEL PEDIDO DE DONACIÓN
+                    </span>
+                    <h2
+                      id="olla-order-modal-title"
+                      className="font-headline text-headline-md text-on-surface"
+                    >
+                      {draftDonation.title}
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={() => setDraftDonation(null)}
+                    aria-label="Cerrar ventana"
+                    className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      close
+                    </span>
+                  </button>
+                </header>
+
+                <div className="flex items-center justify-between gap-gutter-md">
+                  <span className="font-label text-label-lg text-on-surface">
+                    Cantidad ({draftDonation.unit})
+                  </span>
+                  <div className="flex items-center gap-gutter-sm">
+                    <button
+                      type="button"
+                      onClick={() => setDraftQty((q) => Math.max(1, q - 1))}
+                      aria-label="Disminuir cantidad"
+                      className="w-10 h-10 rounded-full bg-surface text-on-surface neu-raised-sm font-title text-title-lg"
+                    >
+                      -
+                    </button>
+                    <span className="w-8 text-center font-code text-title-lg text-on-surface tabular-nums">
+                      {draftQty}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftQty((q) => Math.min(draftDonation.availableQty, q + 1))
+                      }
+                      aria-label="Aumentar cantidad"
+                      className="w-10 h-10 rounded-full bg-surface text-on-surface neu-raised-sm font-title text-title-lg"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Establecimiento
+                    </span>
+                    <span className="font-title text-label-lg text-on-surface text-right">
+                      {draftDonation.businessName}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant shrink-0">
+                      Dirección
+                    </span>
+                    <span className="font-body text-label-sm text-on-surface-variant text-right">
+                      {draftDonation.address} · {draftDonation.district}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Horario de recogida
+                    </span>
+                    <span className="font-code text-code-md text-on-surface tabular-nums">
+                      {draftDonation.pickupWindow}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-outline-variant">
+                    <span className="font-label text-label-sm text-on-surface-variant">Total</span>
+                    <span className="font-headline text-title-lg text-primary">
+                      Gratis (S/ 0.00)
+                    </span>
+                  </div>
+                </div>
+
+                {modalError && (
+                  <p
+                    role="alert"
+                    className="font-label text-label-sm text-danger p-gutter-sm rounded bg-surface neu-inset"
+                  >
+                    {modalError}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={() => setDraftDonation(null)}
+                    className="min-h-[48px] px-gutter-lg rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm hover:text-primary disabled:opacity-60"
+                  >
+                    Volver
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={() => void handleConfirmDonationOrder()}
+                    className="flex-1 min-h-[48px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
+                  >
+                    {reserving ? 'Confirmando...' : 'Confirmar pedido'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <header className="flex items-start justify-between gap-gutter-md">
+                  <div className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-sm text-primary">
+                      DONACIÓN CONFIRMADA
+                    </span>
+                    <h2
+                      id="olla-order-modal-title"
+                      className="font-headline text-headline-md text-on-surface"
+                    >
+                      Código de recogida
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDraftDonation(null)}
+                    aria-label="Cerrar ventana"
+                    className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary"
+                  >
+                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                      close
+                    </span>
+                  </button>
+                </header>
+
+                <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col items-center gap-gutter-xs text-center">
+                  <span className="font-body text-body-md text-on-surface-variant">
+                    Presenta este código al recoger en el comercio:
+                  </span>
+                  <span className="font-code text-headline-lg text-primary tabular-nums">
+                    {confirmedDonationRes.pickupCode}
+                  </span>
+                </div>
+
+                <p className="font-body text-body-md text-on-surface-variant">
+                  {confirmedDonationRes.itemTitle} ({confirmedDonationRes.quantity}{' '}
+                  {confirmedDonationRes.unitLabel}) · {confirmedDonationRes.businessName} · Horario:{' '}
+                  {confirmedDonationRes.pickupWindow}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setDraftDonation(null)}
+                  className="w-full min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary"
+                >
+                  Listo, iré a recoger
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Cancel Confirmation Dialog */}
+      {cancelTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="olla-cancel-title"
+          className="fixed inset-0 z-50 bg-on-surface/40 flex items-center justify-center p-gutter-md"
+        >
+          <div className="w-full max-w-md p-gutter-xl rounded-lg bg-surface neu-raised flex flex-col gap-gutter-md">
+            <h2 id="olla-cancel-title" className="font-headline text-title-lg text-on-surface">
+              ¿Cancelar este pedido de donación?
+            </h2>
+            <p className="font-body text-body-md text-on-surface-variant">
+              Se cancelará la reserva <strong className="font-code">{cancelTarget.pickupCode}</strong>{' '}
+              ({cancelTarget.itemTitle}) y las {cancelTarget.quantity} {cancelTarget.unitLabel}{' '}
+              volverán a estar disponibles para otras ollas comunes.
+            </p>
+            <div className="flex items-center gap-gutter-sm">
+              <button
+                type="button"
+                disabled={cancellingId === cancelTarget.id}
+                onClick={() => setCancelTarget(null)}
+                className="flex-1 min-h-[44px] px-gutter-md rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm"
+              >
+                Volver
+              </button>
+              <button
+                type="button"
+                disabled={cancellingId === cancelTarget.id}
+                onClick={() => void handleCancel(cancelTarget)}
+                className="flex-1 min-h-[44px] px-gutter-md rounded bg-danger text-on-danger font-label text-label-lg disabled:opacity-60"
+              >
+                {cancellingId === cancelTarget.id ? 'Cancelando...' : 'Sí, cancelar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

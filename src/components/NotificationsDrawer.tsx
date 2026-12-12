@@ -6,6 +6,7 @@ interface NotificationsDrawerProps {
   activeViewRole: UserRole;
   notifications: AppNotification[];
   loading: boolean;
+  error?: string | null;
   onClose: () => void;
   onMarkRead: (notificationId: string) => Promise<void>;
   onMarkAllRead: () => Promise<void>;
@@ -95,15 +96,18 @@ export function NotificationsDrawer({
   activeViewRole,
   notifications,
   loading,
+  error,
   onClose,
   onMarkRead,
   onMarkAllRead,
   onSelectNotification,
 }: NotificationsDrawerProps) {
   const [markingAll, setMarkingAll] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setActionError(null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -117,11 +121,27 @@ export function NotificationsDrawer({
 
   const handleMarkAll = async () => {
     if (unreadCount === 0 || markingAll) return;
+    setActionError(null);
     setMarkingAll(true);
     try {
       await onMarkAllRead();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No pudimos marcar las notificaciones como leídas.'
+      );
     } finally {
       setMarkingAll(false);
+    }
+  };
+
+  const handleMarkOne = async (id: string) => {
+    setActionError(null);
+    try {
+      await onMarkRead(id);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'No pudimos marcar la notificación como leída.'
+      );
     }
   };
 
@@ -192,6 +212,14 @@ export function NotificationsDrawer({
 
         {/* Notifications List */}
         <div className="flex-1 overflow-y-auto p-gutter-md flex flex-col gap-gutter-sm">
+          {(error || actionError) && (
+            <p
+              role="alert"
+              className="font-label text-label-sm text-danger p-gutter-sm rounded bg-surface neu-inset border border-danger/30"
+            >
+              {actionError || error}
+            </p>
+          )}
           {loading ? (
             <div className="flex flex-col gap-gutter-sm">
               <div className="h-24 rounded-md bg-surface neu-inset animate-pulse" />
@@ -310,7 +338,7 @@ export function NotificationsDrawer({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void onMarkRead(item.id);
+                          void handleMarkOne(item.id);
                         }}
                         className="min-h-[30px] px-gutter-sm rounded bg-surface text-on-surface-variant font-label text-label-sm neu-raised-sm hover:text-primary"
                       >

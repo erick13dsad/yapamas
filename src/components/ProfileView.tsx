@@ -10,6 +10,7 @@ import { searchMidisOllasByDistrict } from '../services/yapamasFirestore';
 import type { MidisLookupResult, MidisOllaRecord, UserProfile } from '../types/yapamas';
 import { normalizeMidisText } from '../utils/midisSanitizer';
 import { AddressLocationPicker } from './AddressLocationPicker';
+import { InitialAvatar } from './InitialAvatar';
 
 interface ProfileViewProps {
   user: UserProfile;
@@ -42,7 +43,6 @@ export function ProfileView({
   // Basic editable citizen profile state (cannot touch roles or estado)
   const [nombre, setNombre] = useState(user.nombre);
   const [distrito, setDistrito] = useState(user.distrito);
-  const [fotoUrl, setFotoUrl] = useState(user.fotoUrl || '');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileErr, setProfileErr] = useState<string | null>(null);
@@ -91,7 +91,7 @@ export function ProfileView({
       await onSaveBasicProfile({
         nombre: nombre.trim(),
         distrito,
-        fotoUrl: fotoUrl.trim(),
+        fotoUrl: '',
       });
       setProfileMsg('Tus datos básicos se guardaron correctamente.');
     } catch (err) {
@@ -275,19 +275,7 @@ export function ProfileView({
         {/* Left (5 cols): Basic Profile Form + Granted Roles */}
         <section className="lg:col-span-5 p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
           <header className="flex items-center gap-gutter-md pb-gutter-sm border-b border-outline-variant">
-            {fotoUrl ? (
-              <img
-                src={fotoUrl}
-                alt={user.nombre}
-                className="w-14 h-14 rounded-full object-cover neu-raised-sm shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-full bg-primary text-on-primary flex items-center justify-center neu-primary shrink-0">
-                <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
-                  person
-                </span>
-              </div>
-            )}
+            <InitialAvatar name={user.nombre} size="lg" />
             <div className="min-w-0 flex flex-col gap-gutter-xs">
               <h2 className="font-title text-title-md text-on-surface truncate">{user.nombre}</h2>
               <p className="font-body text-label-sm text-on-surface-variant truncate">{user.email}</p>
@@ -352,18 +340,6 @@ export function ProfileView({
                   </option>
                 ))}
               </select>
-            </label>
-
-            <label className="flex flex-col gap-gutter-xs">
-              <span className="font-label text-label-lg text-on-surface">URL de foto (opcional)</span>
-              <input
-                type="url"
-                value={fotoUrl}
-                onChange={(e) => setFotoUrl(e.target.value)}
-                placeholder="https://..."
-                maxLength={500}
-                className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary"
-              />
             </label>
 
             {profileMsg && (

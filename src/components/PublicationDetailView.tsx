@@ -232,17 +232,19 @@ export function PublicationDetailView({
           >
             {soldOut
               ? 'Sin stock disponible'
-              : `Reservar ahora · S/ ${(item.recuperativePrice * quantity).toFixed(2)}`}
+              : item.mode === 'DONACION'
+              ? 'Pedir · Gratis'
+              : `Pedir · S/ ${(item.recuperativePrice * quantity).toFixed(2)}`}
           </button>
 
           <p className="font-body text-label-sm text-on-surface-variant">
-            Recogida directa en el establecimiento (sin delivery). El pago se realiza en tienda al
-            presentar tu código de reserva.
+            Recogida directa en el establecimiento (sin delivery). Primero verás el resumen de tu
+            pedido antes de confirmar.
           </p>
         </div>
       </article>
 
-      {/* Confirmation Modal (authenticated only) */}
+      {/* Two-Step Order Summary Modal (authenticated only) */}
       {showConfirmModal && (
         <div
           role="dialog"
@@ -256,7 +258,7 @@ export function PublicationDetailView({
                 <header className="flex items-start justify-between gap-gutter-md">
                   <div className="flex flex-col gap-gutter-xs">
                     <span className="font-label text-label-sm text-primary">
-                      CONFIRMAR RESERVA EN TIENDA
+                      RESUMEN DEL PEDIDO
                     </span>
                     <h2
                       id="detail-modal-title"
@@ -267,9 +269,10 @@ export function PublicationDetailView({
                   </div>
                   <button
                     type="button"
+                    disabled={reserving}
                     onClick={() => setShowConfirmModal(false)}
                     aria-label="Cerrar ventana"
-                    className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary"
+                    className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
                       close
@@ -278,35 +281,88 @@ export function PublicationDetailView({
                 </header>
 
                 <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
-                  <p className="font-title text-title-md text-on-surface">{item.businessName}</p>
-                  <p className="font-body text-body-md text-on-surface-variant">
-                    {item.address} · Recogida: {item.pickupWindow}
-                  </p>
-                  <p className="font-code text-code-md text-primary tabular-nums pt-gutter-xs">
-                    {quantity} {item.unit} · Total: S/ {(item.recuperativePrice * quantity).toFixed(2)}
-                  </p>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">Producto</span>
+                    <span className="font-title text-label-lg text-on-surface text-right">
+                      {item.title}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">Cantidad</span>
+                    <span className="font-code text-code-md text-on-surface tabular-nums">
+                      {quantity} {item.unit}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Establecimiento
+                    </span>
+                    <span className="font-body text-body-md text-on-surface text-right">
+                      {item.businessName}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant shrink-0">
+                      Dirección
+                    </span>
+                    <span className="font-body text-label-sm text-on-surface-variant text-right">
+                      {item.address} · {item.district}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-sm text-on-surface-variant">
+                      Horario de recogida
+                    </span>
+                    <span className="font-code text-code-md text-on-surface tabular-nums">
+                      {item.pickupWindow}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-gutter-sm border-t border-outline-variant">
+                  <span className="font-body text-body-md text-on-surface-variant">
+                    {item.mode === 'DONACION' ? 'Total' : 'Total a pagar al recoger'}
+                  </span>
+                  <span className="font-headline text-headline-md text-primary tabular-nums">
+                    {item.mode === 'DONACION'
+                      ? 'Gratis'
+                      : `S/ ${(item.recuperativePrice * quantity).toFixed(2)}`}
+                  </span>
                 </div>
 
                 {reserveError && (
-                  <p className="font-label text-label-sm text-danger p-gutter-sm rounded bg-surface neu-inset">
+                  <p
+                    role="alert"
+                    className="font-label text-label-sm text-danger p-gutter-sm rounded bg-surface neu-inset"
+                  >
                     {reserveError}
                   </p>
                 )}
 
-                <button
-                  type="button"
-                  disabled={reserving}
-                  onClick={() => void handleConfirm()}
-                  className="w-full min-h-[48px] px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
-                >
-                  {reserving ? 'Procesando reserva...' : 'Confirmar reserva'}
-                </button>
+                <div className="flex items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={() => setShowConfirmModal(false)}
+                    className="min-h-[48px] px-gutter-lg rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm hover:text-primary disabled:opacity-60"
+                  >
+                    Volver
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reserving}
+                    onClick={() => void handleConfirm()}
+                    className="flex-1 min-h-[48px] px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
+                  >
+                    {reserving ? 'Confirmando pedido...' : 'Confirmar pedido'}
+                  </button>
+                </div>
               </>
             ) : (
               <>
                 <header className="flex items-start justify-between gap-gutter-md">
                   <div className="flex flex-col gap-gutter-xs">
-                    <span className="font-label text-label-sm text-primary">RESERVA CONFIRMADA</span>
+                    <span className="font-label text-label-sm text-primary">PEDIDO CONFIRMADO</span>
                     <h2
                       id="detail-modal-title"
                       className="font-headline text-headline-md text-on-surface"
@@ -328,11 +384,31 @@ export function PublicationDetailView({
 
                 <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col items-center gap-gutter-xs text-center">
                   <span className="font-body text-body-md text-on-surface-variant">
-                    Muestra este código en caja:
+                    Muestra este código en el establecimiento:
                   </span>
                   <span className="font-code text-headline-lg text-primary tabular-nums">
                     {confirmedReservation.pickupCode}
                   </span>
+                </div>
+
+                <div className="flex flex-col gap-gutter-xs">
+                  <p className="font-title text-title-md text-on-surface">
+                    {confirmedReservation.itemTitle} ({confirmedReservation.quantity}{' '}
+                    {confirmedReservation.unitLabel})
+                  </p>
+                  <p className="font-body text-body-md text-on-surface-variant">
+                    {confirmedReservation.businessName} · {confirmedReservation.address}
+                  </p>
+                  <div className="flex items-center justify-between pt-gutter-xs">
+                    <span className="font-code text-code-md text-on-surface-variant tabular-nums">
+                      Recogida: {confirmedReservation.pickupWindow}
+                    </span>
+                    <span className="font-title text-title-lg text-primary tabular-nums">
+                      {confirmedReservation.mode === 'DONACION'
+                        ? 'Gratis'
+                        : `S/ ${confirmedReservation.totalPrice.toFixed(2)}`}
+                    </span>
+                  </div>
                 </div>
 
                 <button

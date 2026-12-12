@@ -3,14 +3,189 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { type FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+const GEMINI_REQUEST_TIMEOUT_MS = 35_000;
+const GEMINI_HEALTH_TIMEOUT_MS = 12_000;
 const BOOTSTRAPPED_ADMIN_EMAIL = 'bonifaciorosalesgean@gmail.com';
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`TIMEOUT: ${label} excedió ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function safeParseAiJson<T>(rawText: string): T {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) {
+    throw new Error('INVALID_JSON: Gemini devolvió una respuesta vacía.');
+  }
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch (err) {
+    throw new Error(
+      `INVALID_JSON: Gemini devolvió JSON inválido (${err instanceof Error ? err.message : 'parse error'}).`
+    );
+  }
+}
+
+interface ClassifiedGeminiError {
+  status: number;
+  errorCode: string;
+  userMessage: string;
+  summary: string;
+}
+
+function classifyGeminiError(err: unknown, context: 'photo' | 'donation' | 'assistant' | 'health'): ClassifiedGeminiError {
+  const raw = err instanceof Error ? err.message : String(err || 'Error desconocido al contactar Gemini.');
+  const upper = raw.toUpperCase();
+  const summary = raw.replace(/\s+/g, ' ').trim().slice(0, 280);
+
+  if (upper.includes('TIMEOUT')) {
+    return {
+      status: 504,
+      errorCode: 'GEMINI_TIMEOUT',
+      userMessage:
+        context === 'photo'
+          ? 'El análisis con IA tardó demasiado en responder. Puedes reintentar o completar el formulario manual.'
+          : 'La consulta a Gemini tardó demasiado en responder. Intenta nuevamente en unos segundos.',
+      summary,
+    };
+  }
+  if (
+    upper.includes('NOT_FOUND') ||
+    upper.includes('404') ||
+    upper.includes('IS NOT FOUND FOR API VERSION') ||
+    upper.includes('MODEL NOT FOUND')
+  ) {
+    return {
+      status: 502,
+      errorCode: 'MODEL_NOT_FOUND',
+      userMessage: `El modelo de IA configurado (${GEMINI_MODEL}) no está disponible en la API de Gemini. Ajusta GEMINI_MODEL en el servidor.`,
+      summary,
+    };
+  }
+  if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('429') || upper.includes('QUOTA')) {
+    return {
+      status: 429,
+      errorCode: 'QUOTA_EXHAUSTED',
+      userMessage:
+        context === 'photo'
+          ? 'Se alcanzó el límite temporal de cuota de Gemini. Usa el formulario manual mientras tanto.'
+          : 'Se alcanzó el límite temporal de consultas de Gemini. Intenta nuevamente en unos instantes.',
+      summary,
+    };
+  }
+  if (
+    upper.includes('GEMINI_API_KEY') ||
+    upper.includes('API_KEY_INVALID') ||
+    upper.includes('API KEY NOT VALID') ||
+    upper.includes('PERMISSION_DENIED') ||
+    upper.includes('UNAUTHENTICATED') ||
+    upper.includes('401') ||
+    upper.includes('403')
+  ) {
+    return {
+      status: 502,
+      errorCode: 'API_KEY_ERROR',
+      userMessage:
+        'La clave GEMINI_API_KEY no está configurada, es inválida o no tiene permisos en el servidor.',
+      summary,
+    };
+  }
+  if (upper.includes('INVALID_JSON')) {
+    return {
+      status: 502,
+      errorCode: 'INVALID_AI_RESPONSE',
+      userMessage:
+        context === 'photo'
+          ? 'Gemini devolvió un formato inesperado al analizar la foto. Puedes reintentar o usar el formulario manual.'
+          : 'Gemini devolvió una respuesta incompleta. Intenta nuevamente.',
+      summary,
+    };
+  }
+  return {
+    status: 502,
+    errorCode: 'GEMINI_ERROR',
+    userMessage:
+      context === 'photo'
+        ? 'No pudimos analizar la foto con Gemini en este momento. Puedes usar el formulario manual.'
+        : 'No pudimos completar la consulta con Gemini en este momento.',
+    summary,
+  };
+}
+
+async function writeAiLogOnServer(
+  authUser: VerifiedAuthUser,
+  params: {
+    prefix: string;
+    businessId: string;
+    endpoint: '/api/ia/analizar-foto' | '/api/ia/explicar-donacion' | '/api/ia/asistente';
+    estado: 'SUCCESS' | 'ERROR' | 'FALLBACK_MANUAL';
+    tieneAudio: boolean;
+    itemsDetectados: number;
+    pesoTotalKg: number;
+    latencyMs: number;
+    errorMensaje?: string;
+  }
+): Promise<string | null> {
+  const logId = `${params.prefix}_${crypto.randomBytes(6).toString('hex')}`;
+  const safeBusinessId = isValidDocId(params.businessId) ? params.businessId : authUser.uid;
+  const safeLatency = Math.max(0, Math.min(120000, Math.round(params.latencyMs)));
+  const safeItems = Math.max(0, Math.min(20, Math.round(params.itemsDetectados)));
+  const safePeso = Number(Math.max(0, Math.min(10000, Number(params.pesoTotalKg) || 0)).toFixed(2));
+  const safeErr = (params.errorMensaje ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+
+  try {
+    await fsCommitWrites(
+      [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: fsDocName('ai_logs', logId),
+            fields: encodeFsFields({
+              uid: authUser.uid,
+              business_id: safeBusinessId,
+              endpoint: params.endpoint,
+              modelo: GEMINI_MODEL.slice(0, 60),
+              estado: params.estado,
+              tiene_audio: Boolean(params.tieneAudio),
+              items_detectados: safeItems,
+              peso_total_estimado_kg: safePeso,
+              latencia_ms: safeLatency,
+              publicaciones_creadas: 0,
+              error_mensaje: safeErr,
+            }),
+          },
+          updateTransforms: [{ fieldPath: 'creado_en', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ],
+      authUser.token
+    );
+    return logId;
+  } catch (logErr) {
+    console.error(`[ai_logs] Failed to persist log (${params.endpoint}, ${params.estado}):`, logErr);
+    return null;
+  }
+}
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -481,7 +656,7 @@ async function dispatchRoleGrantedNotifications(
   entityName: string,
   district: string,
   extraDetail: string
-): Promise<void> {
+): Promise<{ notifiedCount: number; warning?: string }> {
   try {
     const writes: FsCommitWrite[] = [
       buildNotificationCommitWrite({
@@ -499,12 +674,17 @@ async function dispatchRoleGrantedNotifications(
       }),
     ];
 
-    const adminRecipients = await fsRunQuery(
-      'admin_recipients',
-      { field: 'activo', op: 'EQUAL', value: true },
-      20,
-      authUser.token
-    ).catch(() => []);
+    let adminRecipients: Array<{ id: string; data: Record<string, unknown> }> = [];
+    try {
+      adminRecipients = await fsRunQuery(
+        'admin_recipients',
+        { field: 'activo', op: 'EQUAL', value: true },
+        20,
+        authUser.token
+      );
+    } catch (adminQueryErr) {
+      console.error('[notifications] Failed reading admin_recipients:', adminQueryErr);
+    }
 
     for (const adminDoc of adminRecipients) {
       const adminUid = typeof adminDoc.data.uid === 'string' ? adminDoc.data.uid : adminDoc.id;
@@ -524,8 +704,14 @@ async function dispatchRoleGrantedNotifications(
     }
 
     await fsCommitWrites(writes, authUser.token);
+    return { notifiedCount: writes.length };
   } catch (notifErr) {
-    console.warn('[notifications] dispatchRoleGrantedNotifications skipped:', notifErr);
+    const msg = notifErr instanceof Error ? notifErr.message : String(notifErr);
+    console.error('[notifications] dispatchRoleGrantedNotifications failed:', msg);
+    return {
+      notifiedCount: 0,
+      warning: `El rol se activó correctamente, pero no se pudo registrar la notificación en Firestore: ${msg}`,
+    };
   }
 }
 
@@ -762,10 +948,10 @@ function normalizeUbigeoServer(raw: unknown): string {
 }
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.API_KEY?.trim();
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY no está configurada en el servidor. Completa la publicación usando el formulario manual.'
+      'GEMINI_API_KEY no está configurada en el servidor. Configúrala en Settings > Secrets o .env.'
     );
   }
   return new GoogleGenAI({
@@ -1054,16 +1240,20 @@ async function callGeminiWithRetry(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: { parts },
-        config: {
-          systemInstruction:
-            'Eres el asistente de visión y audio de Yapamas en Lima, Perú. Analizas fotografías de excedentes alimentarios de comercios locales (panaderías, bodegas, mercados, restaurantes) y opcionalmente una nota de voz del comerciante. Tu trabajo es ÚNICAMENTE generar un borrador estructurado para revisión humana: separa cada producto distinto visible o mencionado en un elemento diferente de `items`, estima el peso unitario en gramos y el peso total en kilogramos con realismo, y sugiere un precio recuperativo en soles (S/) acotado estrictamente entre 30% y 70% de descuento sobre el precio original referencial. Si el audio menciona cantidades, precios, horarios o que desea donar, prioriza esos datos del comerciante. Responde únicamente JSON válido siguiendo el esquema.',
-          responseMimeType: 'application/json',
-          responseSchema: ANALYSIS_RESPONSE_SCHEMA,
-        },
-      });
+      return await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: { parts },
+          config: {
+            systemInstruction:
+              'Eres el asistente de visión y audio de Yapamas en Lima, Perú. Analizas fotografías de excedentes alimentarios de comercios locales (panaderías, bodegas, mercados, restaurantes) y opcionalmente una nota de voz del comerciante. Tu trabajo es ÚNICAMENTE generar un borrador estructurado para revisión humana: separa cada producto distinto visible o mencionado en un elemento diferente de `items`, estima el peso unitario en gramos y el peso total en kilogramos con realismo, y sugiere un precio recuperativo en soles (S/) acotado estrictamente entre 30% y 70% de descuento sobre el precio original referencial. Si el audio menciona cantidades, precios, horarios o que desea donar, prioriza esos datos del comerciante. Responde únicamente JSON válido siguiendo el esquema.',
+            responseMimeType: 'application/json',
+            responseSchema: ANALYSIS_RESPONSE_SCHEMA,
+          },
+        }),
+        GEMINI_REQUEST_TIMEOUT_MS,
+        'Gemini analizar-foto'
+      );
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -1163,8 +1353,26 @@ async function geocodeLimaAddressOnServer(
     .filter((part) => part.length > 0)
     .join(', ');
 
-  const mapsKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
-  if (!mapsKey || mapsKey === 'MY_GOOGLE_MAPS_API_KEY') {
+  const serverMapsKey = (
+    process.env.GOOGLE_MAPS_SERVER_API_KEY ||
+    process.env.GOOGLE_MAPS_API_KEY ||
+    ''
+  ).trim();
+  const browserFallbackKey = (process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const mapsKey =
+    serverMapsKey && !serverMapsKey.startsWith('MY_GOOGLE_MAPS')
+      ? serverMapsKey
+      : browserFallbackKey && !browserFallbackKey.startsWith('MY_GOOGLE_MAPS')
+      ? browserFallbackKey
+      : '';
+
+  if (!serverMapsKey && browserFallbackKey && !browserFallbackKey.startsWith('MY_GOOGLE_MAPS')) {
+    console.warn(
+      '[maps] GOOGLE_MAPS_SERVER_API_KEY no está definida; usando VITE_GOOGLE_MAPS_API_KEY como respaldo temporal para Geocoding en servidor.'
+    );
+  }
+
+  if (!mapsKey) {
     return {
       lat: fallbackCoords.lat,
       lng: fallbackCoords.lng,
@@ -1301,6 +1509,35 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '16mb' }));
 
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (!err) {
+      next();
+      return;
+    }
+    const e = err as { type?: string; status?: number; statusCode?: number; message?: string };
+    if (e.type === 'entity.too.large' || e.status === 413 || e.statusCode === 413) {
+      console.error('[express] Payload too large (413):', e.message);
+      res.status(413).json({
+        ok: false,
+        fallbackToManual: true,
+        errorCode: 'PAYLOAD_TOO_LARGE',
+        error:
+          'La foto o nota de voz supera el límite permitido (16 MB). Reduce el tamaño o elige otra imagen.',
+      });
+      return;
+    }
+    if (err instanceof SyntaxError && (e.status === 400 || e.statusCode === 400)) {
+      console.error('[express] Malformed JSON body (400):', err.message);
+      res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_JSON_BODY',
+        error: 'El cuerpo de la solicitud no es un JSON válido.',
+      });
+      return;
+    }
+    next(err);
+  });
+
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -1308,7 +1545,94 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'yapamas-api' });
+    res.json({ ok: true, service: 'yapamas-api', geminiModel: GEMINI_MODEL });
+  });
+
+  // =========================================================================
+  // 0a. GET /api/ia/health
+  // Admin-only OR local development diagnostic endpoint verifying Gemini connectivity
+  // =========================================================================
+  app.get('/api/ia/health', async (req: Request, res: Response) => {
+    const isDev = process.env.NODE_ENV !== 'production';
+    const remoteIp = req.ip || req.socket.remoteAddress || '';
+    const isLocalhost =
+      remoteIp === '127.0.0.1' ||
+      remoteIp === '::1' ||
+      remoteIp === '::ffff:127.0.0.1';
+
+    if (!(isDev && isLocalhost)) {
+      let authUser: VerifiedAuthUser;
+      try {
+        authUser = await extractVerifiedAuth(req);
+      } catch (err) {
+        const code = err instanceof Error && err.message === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'INVALID_TOKEN';
+        res.status(401).json({
+          ok: false,
+          errorCode: code,
+          error: 'Debes iniciar sesión como administrador para verificar el estado de Gemini.',
+          model: GEMINI_MODEL,
+        });
+        return;
+      }
+      const access = await loadVerifiedUserAccess(authUser);
+      if (!access.isAdmin) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'ADMIN_REQUIRED',
+          error: 'Solo administradores pueden consultar /api/ia/health en producción.',
+          model: GEMINI_MODEL,
+        });
+        return;
+      }
+    }
+
+    const startedAt = Date.now();
+    const overrideModel =
+      isDev && isLocalhost && typeof req.query.model === 'string' && req.query.model.trim().length > 0
+        ? req.query.model.trim().slice(0, 80)
+        : GEMINI_MODEL;
+
+    try {
+      const ai = getGeminiClient();
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: overrideModel,
+          contents: 'Responde únicamente con la palabra OK.',
+        }),
+        GEMINI_HEALTH_TIMEOUT_MS,
+        'Gemini health check'
+      );
+      const reply = (response.text ?? '').trim();
+      const latencyMs = Date.now() - startedAt;
+      if (!reply) {
+        res.status(502).json({
+          ok: false,
+          model: overrideModel,
+          errorCode: 'EMPTY_RESPONSE',
+          error: 'Gemini respondió vacío en la prueba mínima.',
+          latencyMs,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        model: overrideModel,
+        reply: reply.slice(0, 120),
+        latencyMs,
+      });
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      const classified = classifyGeminiError(err, 'health');
+      console.error(`[/api/ia/health] Gemini check failed (${overrideModel}):`, classified.summary);
+      res.status(classified.status).json({
+        ok: false,
+        model: overrideModel,
+        errorCode: classified.errorCode,
+        error: classified.userMessage,
+        errorDetail: classified.summary,
+        latencyMs,
+      });
+    }
   });
 
   // =========================================================================
@@ -2241,30 +2565,38 @@ async function startServer() {
       parts.push({ text: promptLines.join('\n') });
 
       const response = await callGeminiWithRetry(ai, parts);
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        throw new Error('Gemini devolvió una respuesta vacía.');
-      }
-
-      const parsed = JSON.parse(rawText) as {
+      const parsed = safeParseAiJson<{
         resumen_general?: unknown;
         transcripcion_audio?: unknown;
         items?: RawGeminiItem[];
-      };
+      }>(response.text ?? '');
 
       const items = sanitizeDetectedItems(Array.isArray(parsed.items) ? parsed.items : []);
       const latencyMs = Date.now() - startedAt;
 
       if (items.length === 0) {
+        const noItemsMsg =
+          'No identificamos alimentos claros en esta fotografía. Puedes registrar tu excedente en el formulario manual.';
+        const aiLogId = await writeAiLogOnServer(authUser, {
+          prefix: 'foto',
+          businessId: authUser.uid,
+          endpoint: '/api/ia/analizar-foto',
+          estado: 'FALLBACK_MANUAL',
+          tieneAudio: hasAudio,
+          itemsDetectados: 0,
+          pesoTotalKg: 0,
+          latencyMs,
+          errorMensaje: 'NO_ITEMS_DETECTED: Sin alimentos claros en la fotografía.',
+        });
         res.status(422).json({
           ok: false,
           fallbackToManual: true,
-          error:
-            'No identificamos alimentos claros en esta fotografía. Puedes registrar tu excedente en el formulario manual.',
+          error: noItemsMsg,
           errorCode: 'NO_ITEMS_DETECTED',
           model: GEMINI_MODEL,
           latencyMs,
           tieneAudio: hasAudio,
+          aiLogId,
         });
         return;
       }
@@ -2273,11 +2605,24 @@ async function startServer() {
         items.reduce((sum, item) => sum + item.peso_total_estimado_kg, 0).toFixed(2)
       );
 
+      const aiLogId = await writeAiLogOnServer(authUser, {
+        prefix: 'foto',
+        businessId: authUser.uid,
+        endpoint: '/api/ia/analizar-foto',
+        estado: 'SUCCESS',
+        tieneAudio: hasAudio,
+        itemsDetectados: items.length,
+        pesoTotalKg,
+        latencyMs,
+        errorMensaje: '',
+      });
+
       res.json({
         ok: true,
         model: GEMINI_MODEL,
         latencyMs,
         tieneAudio: hasAudio,
+        aiLogId,
         resumenGeneral:
           typeof parsed.resumen_general === 'string' && parsed.resumen_general.trim()
             ? parsed.resumen_general.trim().slice(0, 320)
@@ -2291,33 +2636,31 @@ async function startServer() {
       });
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
-      const rawMessage = err instanceof Error ? err.message : 'Error inesperado al contactar Gemini.';
-      const status =
-        rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')
-          ? 502
-          : rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')
-          ? 429
-          : 502;
+      const classified = classifyGeminiError(err, 'photo');
+      console.error('[/api/ia/analizar-foto] Gemini failure:', classified.summary);
 
-      const userFriendlyError = rawMessage.includes('GEMINI_API_KEY')
-        ? 'El servicio de IA no está configurado en este entorno. Usa el formulario manual para publicar.'
-        : rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')
-        ? 'Se alcanzó el límite temporal de consultas de Gemini. Usa el formulario manual mientras tanto.'
-        : rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')
-        ? 'La clave de Gemini API no es válida o no tiene permisos. Verifica Settings > Secrets o usa el formulario manual.'
-        : 'No pudimos analizar la foto con Gemini en este momento. Se habilitó el formulario manual.';
+      const aiLogId = await writeAiLogOnServer(authUser, {
+        prefix: 'foto',
+        businessId: authUser.uid,
+        endpoint: '/api/ia/analizar-foto',
+        estado: 'ERROR',
+        tieneAudio: hasAudio,
+        itemsDetectados: 0,
+        pesoTotalKg: 0,
+        latencyMs,
+        errorMensaje: `${classified.errorCode}: ${classified.summary}`,
+      });
 
-      console.error('[/api/ia/analizar-foto] Gemini failure:', rawMessage);
-
-      res.status(status).json({
+      res.status(classified.status).json({
         ok: false,
         fallbackToManual: true,
-        error: userFriendlyError,
-        errorDetail: rawMessage.slice(0, 260),
-        errorCode: status === 429 ? 'QUOTA_EXHAUSTED' : 'GEMINI_ERROR',
+        error: classified.userMessage,
+        errorDetail: classified.summary,
+        errorCode: classified.errorCode,
         model: GEMINI_MODEL,
         latencyMs,
         tieneAudio: hasAudio,
+        aiLogId,
       });
     }
   });
@@ -2496,32 +2839,31 @@ async function startServer() {
         `Redacta una explicación breve y verificable de la prioridad (si la ubicación es aproximada, menciónalo brevemente) y estima las raciones referenciales entre ${minRations} y ${maxRations}.`,
       ].filter(Boolean);
 
-      const aiRes = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: promptLines.join('\n'),
-        config: {
-          systemInstruction:
-            'Eres el motor de explicación solidaria de Yapamas en Lima, Perú. NUNCA calcules ni cambies distancias ni puntajes: solo explica los datos deterministas recibidos con claridad y respeto, e indica raciones referenciales realistas (~250-350g por ración). Responde únicamente JSON válido.',
-          responseMimeType: 'application/json',
-          responseSchema: EXPLICAR_DONACION_SCHEMA,
-        },
-      });
+      const aiRes = await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: promptLines.join('\n'),
+          config: {
+            systemInstruction:
+              'Eres el motor de explicación solidaria de Yapamas en Lima, Perú. NUNCA calcules ni cambies distancias ni puntajes: solo explica los datos deterministas recibidos con claridad y respeto, e indica raciones referenciales realistas (~250-350g por ración). Responde únicamente JSON válido.',
+            responseMimeType: 'application/json',
+            responseSchema: EXPLICAR_DONACION_SCHEMA,
+          },
+        }),
+        GEMINI_REQUEST_TIMEOUT_MS,
+        'Gemini explicar-donacion'
+      );
 
-      const rawText = (aiRes.text ?? '').trim();
-      if (!rawText) {
-        throw new Error('Gemini devolvió una respuesta vacía.');
-      }
-
-      const parsed = JSON.parse(rawText) as {
+      const parsed = safeParseAiJson<{
         explicacion?: unknown;
         raciones_referenciales?: unknown;
         supuesto_racion?: unknown;
         recomendacion_recogida?: unknown;
-      };
+      }>(aiRes.text ?? '');
 
       const parsedExp = typeof parsed.explicacion === 'string' ? parsed.explicacion.trim().slice(0, 420) : '';
       if (!parsedExp) {
-        throw new Error('Gemini no incluyó una explicación válida.');
+        throw new Error('INVALID_JSON: Gemini no incluyó una explicación válida.');
       }
 
       explicacion = parsedExp;
@@ -2538,48 +2880,24 @@ async function startServer() {
           : recomendacionRecogida;
       aiUsed = true;
     } catch (err) {
-      const rawMessage = err instanceof Error ? err.message : 'Error al consultar Gemini.';
-      console.warn('[/api/ia/explicar-donacion] Gemini unavailable:', rawMessage);
-      aiError = rawMessage.includes('GEMINI_API_KEY')
-        ? 'Gemini no está configurado en el servidor; se muestran los datos deterministas.'
-        : rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')
-        ? 'Límite temporal de Gemini alcanzado; se muestran los cálculos deterministas.'
-        : 'No pudimos generar la explicación con Gemini en este momento; se muestran los cálculos deterministas.';
+      const classified = classifyGeminiError(err, 'donation');
+      console.error('[/api/ia/explicar-donacion] Gemini error:', classified.summary);
+      aiError = `${classified.userMessage} Se muestran los cálculos deterministas.`;
     }
 
     const latencyMs = Date.now() - startedAt;
 
-    // Best-effort audit log in ai_logs (never blocks response)
-    try {
-      const logId = `exp_${crypto.randomBytes(6).toString('hex')}`;
-      await fsCommitWrites(
-        [
-          {
-            currentDocument: { exists: false },
-            update: {
-              name: fsDocName('ai_logs', logId),
-              fields: encodeFsFields({
-                uid: authUser.uid,
-                business_id: businessId,
-                endpoint: '/api/ia/explicar-donacion',
-                modelo: GEMINI_MODEL,
-                estado: aiUsed ? 'SUCCESS' : 'ERROR',
-                tiene_audio: false,
-                items_detectados: rankedOrgs.length,
-                peso_total_estimado_kg: pesoTotalKg,
-                latencia_ms: latencyMs,
-                publicaciones_creadas: 0,
-                error_mensaje: aiError.slice(0, 300),
-              }),
-            },
-            updateTransforms: [{ fieldPath: 'creado_en', setToServerValue: 'REQUEST_TIME' }],
-          },
-        ],
-        authUser.token
-      );
-    } catch (logErr) {
-      console.warn('[/api/ia/explicar-donacion] ai_logs write skipped:', logErr);
-    }
+    await writeAiLogOnServer(authUser, {
+      prefix: 'exp',
+      businessId,
+      endpoint: '/api/ia/explicar-donacion',
+      estado: aiUsed ? 'SUCCESS' : 'ERROR',
+      tieneAudio: false,
+      itemsDetectados: rankedOrgs.length,
+      pesoTotalKg,
+      latencyMs,
+      errorMensaje: aiUsed ? '' : aiError,
+    });
 
     res.json({
       ok: true,
@@ -2898,50 +3216,129 @@ async function startServer() {
           typeof rawArgs.distrito === 'string' ? normalizeSimpleText(rawArgs.distrito) : '';
         const catFilter =
           typeof rawArgs.categoria === 'string' ? normalizeSimpleText(rawArgs.categoria) : '';
-        const textFilter =
+        const rawTextFilter =
           typeof rawArgs.texto === 'string' ? normalizeSimpleText(rawArgs.texto) : '';
         const maxPrice =
           typeof rawArgs.precio_max === 'number' && Number.isFinite(rawArgs.precio_max)
             ? rawArgs.precio_max
             : Infinity;
 
-        const pubDocs = await fsRunQuery(
-          'publications',
-          { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
-          50,
-          authUser.token
-        ).catch(() => []);
+        const SEARCH_STOP_WORDS = new Set([
+          'barato',
+          'baratos',
+          'barata',
+          'baratas',
+          'economico',
+          'economicos',
+          'economica',
+          'economicas',
+          'cerca',
+          'de',
+          'del',
+          'en',
+          'por',
+          'con',
+          'para',
+          'el',
+          'la',
+          'los',
+          'las',
+          'un',
+          'una',
+          'unos',
+          'unas',
+          'hoy',
+          'quiero',
+          'busco',
+          'buscar',
+          'ver',
+          'dame',
+          'hay',
+          'comida',
+          'alimentos',
+          'oferta',
+          'ofertas',
+          'descuento',
+          'precio',
+          'bajo',
+          'lima',
+        ]);
+        const meaningfulTokens = rawTextFilter
+          .split(/\s+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length >= 2 && !SEARCH_STOP_WORDS.has(t));
 
-        const filtered = pubDocs
-          .filter((docItem) => {
-            const d = docItem.data;
-            if (String(d.modalidad) !== 'VENTA') return false;
-            const avail =
-              Number(d.cantidad_total ?? 0) -
-              Number(d.cantidad_reservada ?? 0) -
-              Number(d.cantidad_entregada ?? 0);
-            if (avail <= 0) return false;
-            if (Number(d.precio_recuperativo ?? 0) > maxPrice) return false;
-            if (distritoFilter && !normalizeSimpleText(String(d.district || '')).includes(distritoFilter)) {
-              return false;
-            }
-            if (catFilter && normalizeSimpleText(String(d.categoria || '')) !== catFilter) {
-              return false;
-            }
-            if (textFilter) {
-              const hay = normalizeSimpleText(
-                `${String(d.producto || '')} ${String(d.business_name || '')} ${String(d.categoria_label || '')}`
-              );
-              if (!hay.includes(textFilter)) return false;
-            }
-            return true;
-          })
-          .slice(0, 6)
-          .map((docItem) => serializePublicationCard(docItem.id, docItem.data));
+        let pubDocs: Array<{ id: string; data: Record<string, unknown> }>;
+        try {
+          pubDocs = await fsRunQuery(
+            'publications',
+            { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
+            60,
+            authUser.token
+          );
+        } catch (queryErr) {
+          console.error('[asistente:buscar_publicaciones_venta] Firestore query failed:', queryErr);
+          return {
+            error: `No pudimos consultar el catálogo en Firestore: ${
+              queryErr instanceof Error ? queryErr.message : 'error de lectura'
+            }`,
+          };
+        }
+
+        const availableSales = pubDocs.filter((docItem) => {
+          const d = docItem.data;
+          if (String(d.modalidad) !== 'VENTA') return false;
+          const avail =
+            Number(d.cantidad_total ?? 0) -
+            Number(d.cantidad_reservada ?? 0) -
+            Number(d.cantidad_entregada ?? 0);
+          if (avail <= 0) return false;
+          if (Number(d.precio_recuperativo ?? 0) > maxPrice) return false;
+          if (catFilter && normalizeSimpleText(String(d.categoria || '')) !== catFilter) {
+            return false;
+          }
+          if (meaningfulTokens.length > 0) {
+            const hay = normalizeSimpleText(
+              `${String(d.producto || '')} ${String(d.business_name || '')} ${String(d.categoria_label || '')}`
+            );
+            const matchedAny = meaningfulTokens.some((token) => hay.includes(token));
+            if (!matchedAny) return false;
+          }
+          return true;
+        });
+
+        const exactDistrictMatches = distritoFilter
+          ? availableSales.filter((docItem) =>
+              normalizeSimpleText(String(docItem.data.district || '')).includes(distritoFilter)
+            )
+          : availableSales;
+
+        const sorted = [...exactDistrictMatches].sort(
+          (a, b) => Number(a.data.precio_recuperativo ?? 999) - Number(b.data.precio_recuperativo ?? 999)
+        );
+        const cards = sorted.slice(0, 6).map((docItem) => serializePublicationCard(docItem.id, docItem.data));
+
+        const alternativasOtrosDistritos =
+          distritoFilter && cards.length === 0 && availableSales.length > 0
+            ? availableSales
+                .slice(0, 3)
+                .map((docItem) => {
+                  const c = serializePublicationCard(docItem.id, docItem.data);
+                  return {
+                    publication_id: c.id,
+                    producto: c.title,
+                    comercio: c.businessName,
+                    distrito: c.district,
+                    precio_recuperativo: c.recuperativePrice,
+                  };
+                })
+            : [];
 
         return {
-          total_encontradas: filtered.length,
-          publicaciones: filtered.map((c) => ({
+          total_encontradas: cards.length,
+          filtro_distrito: distritoFilter || null,
+          sin_resultados_en_distrito: Boolean(distritoFilter && cards.length === 0),
+          publicaciones: cards.map((c) => ({
             publication_id: c.id,
             producto: c.title,
             comercio: c.businessName,
@@ -2952,6 +3349,13 @@ async function startServer() {
             unidad: c.unit,
             horario: c.pickupWindow,
           })),
+          ...(alternativasOtrosDistritos.length > 0
+            ? {
+                nota_alternativas:
+                  'No hay coincidencias exactas en el distrito solicitado; estas opciones están en otros distritos de Lima (indícalo claramente al usuario).',
+                alternativas_otros_distritos: alternativasOtrosDistritos,
+              }
+            : {}),
         };
       }
 
@@ -3002,12 +3406,22 @@ async function startServer() {
         const distFilter =
           typeof rawArgs.distrito === 'string' ? normalizeSimpleText(rawArgs.distrito) : '';
 
-        const pubDocs = await fsRunQuery(
-          'publications',
-          { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
-          50,
-          authUser.token
-        ).catch(() => []);
+        let pubDocs: Array<{ id: string; data: Record<string, unknown> }>;
+        try {
+          pubDocs = await fsRunQuery(
+            'publications',
+            { field: 'estado', op: 'EQUAL', value: 'AVAILABLE' },
+            60,
+            authUser.token
+          );
+        } catch (queryErr) {
+          console.error('[asistente:listar_donaciones_priorizadas] Firestore query failed:', queryErr);
+          return {
+            error: `No pudimos consultar donaciones en Firestore: ${
+              queryErr instanceof Error ? queryErr.message : 'error de lectura'
+            }`,
+          };
+        }
 
         const ranked = pubDocs
           .filter((docItem) => {
@@ -3342,14 +3756,18 @@ async function startServer() {
 
       let finalReply = '';
       for (let round = 0; round < 2; round += 1) {
-        const aiRes = await ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: contents as never,
-          config: {
-            systemInstruction: `${roleSystemPrompt[effectiveRole]} Responde siempre en español de Perú, breve, claro y honesto. Usa las herramientas disponibles cuando necesites datos reales de Firestore y nunca inventes precios ni disponibilidad.`,
-            tools: [{ functionDeclarations: roleTools }],
-          },
-        });
+        const aiRes = await withTimeout(
+          ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: contents as never,
+            config: {
+              systemInstruction: `${roleSystemPrompt[effectiveRole]} Responde siempre en español de Perú, breve, claro y honesto. Usa las herramientas disponibles cuando necesites datos reales de Firestore y nunca inventes precios ni disponibilidad.`,
+              tools: [{ functionDeclarations: roleTools }],
+            },
+          }),
+          GEMINI_REQUEST_TIMEOUT_MS,
+          'Gemini asistente'
+        );
 
         const calls = aiRes.functionCalls;
         const modelContent = aiRes.candidates?.[0]?.content;
@@ -3384,13 +3802,17 @@ async function startServer() {
         });
 
         if (round === 1) {
-          const wrapRes = await ai.models.generateContent({
-            model: GEMINI_MODEL,
-            contents: contents as never,
-            config: {
-              systemInstruction: `${roleSystemPrompt[effectiveRole]} Resume claramente los resultados obtenidos en español de Perú.`,
-            },
-          });
+          const wrapRes = await withTimeout(
+            ai.models.generateContent({
+              model: GEMINI_MODEL,
+              contents: contents as never,
+              config: {
+                systemInstruction: `${roleSystemPrompt[effectiveRole]} Resume claramente los resultados obtenidos en español de Perú.`,
+              },
+            }),
+            GEMINI_REQUEST_TIMEOUT_MS,
+            'Gemini asistente resumen'
+          );
           finalReply = (wrapRes.text ?? '').trim();
         }
       }
@@ -3404,37 +3826,17 @@ async function startServer() {
 
       const latencyMs = Date.now() - startedAt;
 
-      // Best-effort audit log in ai_logs
-      try {
-        const logId = `ast_${crypto.randomBytes(6).toString('hex')}`;
-        await fsCommitWrites(
-          [
-            {
-              currentDocument: { exists: false },
-              update: {
-                name: fsDocName('ai_logs', logId),
-                fields: encodeFsFields({
-                  uid: authUser.uid,
-                  business_id: authUser.uid,
-                  endpoint: '/api/ia/asistente',
-                  modelo: GEMINI_MODEL,
-                  estado: 'SUCCESS',
-                  tiene_audio: false,
-                  items_detectados: matchedPublicationsMap.size + proposedActions.length,
-                  peso_total_estimado_kg: 0,
-                  latencia_ms: latencyMs,
-                  publicaciones_creadas: 0,
-                  error_mensaje: '',
-                }),
-              },
-              updateTransforms: [{ fieldPath: 'creado_en', setToServerValue: 'REQUEST_TIME' }],
-            },
-          ],
-          authUser.token
-        );
-      } catch (logErr) {
-        console.warn('[/api/ia/asistente] ai_logs write skipped:', logErr);
-      }
+      await writeAiLogOnServer(authUser, {
+        prefix: 'ast',
+        businessId: authUser.uid,
+        endpoint: '/api/ia/asistente',
+        estado: 'SUCCESS',
+        tieneAudio: false,
+        itemsDetectados: matchedPublicationsMap.size + proposedActions.length,
+        pesoTotalKg: 0,
+        latencyMs,
+        errorMensaje: '',
+      });
 
       res.json({
         ok: true,
@@ -3445,24 +3847,31 @@ async function startServer() {
         toolsUsed: Array.from(new Set(toolsUsed)),
         reply: finalReply,
         proposedActions,
-        matchedItems: Array.from(matchedPublicationsMap.values()).slice(0, 4),
+        matchedItems: Array.from(matchedPublicationsMap.values()).slice(0, 6),
       });
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
-      const rawMessage = err instanceof Error ? err.message : 'Error al contactar Gemini.';
-      const status =
-        rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429') ? 429 : 502;
-      const userFriendlyError = rawMessage.includes('GEMINI_API_KEY')
-        ? 'El asistente IA no tiene una clave GEMINI_API_KEY configurada en el servidor.'
-        : status === 429
-        ? 'Se alcanzó temporalmente el límite de consultas de Gemini. Intenta de nuevo en unos instantes.'
-        : 'No pudimos conectar con Gemini en este momento. Puedes continuar navegando directamente en Yapamas.';
+      const classified = classifyGeminiError(err, 'assistant');
+      console.error('[/api/ia/asistente] Gemini failure:', classified.summary);
 
-      console.error('[/api/ia/asistente] Gemini failure:', rawMessage);
-      res.status(status).json({
+      await writeAiLogOnServer(authUser, {
+        prefix: 'ast',
+        businessId: authUser.uid,
+        endpoint: '/api/ia/asistente',
+        estado: 'ERROR',
+        tieneAudio: false,
+        itemsDetectados: 0,
+        pesoTotalKg: 0,
+        latencyMs,
+        errorMensaje: `${classified.errorCode}: ${classified.summary}`,
+      });
+
+      res.status(classified.status).json({
         ok: false,
-        error: userFriendlyError,
-        errorCode: status === 429 ? 'QUOTA_EXHAUSTED' : 'GEMINI_ERROR',
+        error: classified.userMessage,
+        errorDetail: classified.summary,
+        errorCode: classified.errorCode,
+        model: GEMINI_MODEL,
         latencyMs,
       });
     }
@@ -3586,24 +3995,28 @@ async function startServer() {
         `Genera para cada org_uid una explicación clara y respetuosa (1-2 frases en español) indicando por qué se priorizó esta olla común (distancia, urgencia y capacidad de atención) y estima cuántas raciones alimentarias rinde el lote de ~${pesoTotalKg} kg.`,
       ].join('\n');
 
-      const aiRes = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Eres el motor de explicación solidaria de Yapamas en Lima, Perú. Redacta explicaciones breves, concretas y verificables basadas únicamente en el ranking determinista proporcionado y estima raciones realistas (~300g por ración). Responde solo JSON válido.',
-          responseMimeType: 'application/json',
-          responseSchema: DONATION_PRIORITY_SCHEMA,
-        },
-      });
+      const aiRes = await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: prompt,
+          config: {
+            systemInstruction:
+              'Eres el motor de explicación solidaria de Yapamas en Lima, Perú. Redacta explicaciones breves, concretas y verificables basadas únicamente en el ranking determinista proporcionado y estima raciones realistas (~300g por ración). Responde solo JSON válido.',
+            responseMimeType: 'application/json',
+            responseSchema: DONATION_PRIORITY_SCHEMA,
+          },
+        }),
+        GEMINI_REQUEST_TIMEOUT_MS,
+        'Gemini donacion-publicada'
+      );
 
-      const parsed = JSON.parse((aiRes.text ?? '').trim()) as {
+      const parsed = safeParseAiJson<{
         recomendaciones?: Array<{
           org_uid?: unknown;
           explicacion_ia?: unknown;
           raciones_estimadas?: unknown;
         }>;
-      };
+      }>(aiRes.text ?? '');
 
       if (Array.isArray(parsed.recomendaciones)) {
         for (const item of parsed.recomendaciones) {
@@ -3617,7 +4030,8 @@ async function startServer() {
         aiUsed = aiMap.size > 0;
       }
     } catch (geminiErr) {
-      console.warn('[/api/notificaciones/donacion-publicada] Gemini fallback used:', geminiErr);
+      const classified = classifyGeminiError(geminiErr, 'donation');
+      console.error('[/api/notificaciones/donacion-publicada] Gemini fallback used:', classified.summary);
     }
 
     const writes: FsCommitWrite[] = ranked.map((org, idx) => {

@@ -185,7 +185,8 @@ service cloud.firestore {
           'producto', 'categoria', 'categoria_label', 'modalidad', 'unidad',
           'cantidad_total', 'cantidad_reservada', 'cantidad_entregada', 'peso_unitario_g',
           'precio_original', 'precio_recuperativo', 'recogida_desde', 'recogida_hasta',
-          'foto_url', 'declaracion_conservacion', 'estado', 'creado_en', 'actualizado_en'
+          'foto_url', 'declaracion_conservacion', 'estado', 'last_reservation_id',
+          'creado_en', 'actualizado_en'
         ])
         && data.business_id is string && isValidId(data.business_id)
         && data.owner_uid is string && isValidId(data.owner_uid)
@@ -212,6 +213,7 @@ service cloud.firestore {
         && data.foto_url is string && data.foto_url.size() <= 1000
         && data.declaracion_conservacion is bool && data.declaracion_conservacion == true
         && data.estado is string && data.estado in ['AVAILABLE', 'RESERVED', 'COMPLETED', 'EXPIRED', 'CANCELLED']
+        && (!('last_reservation_id' in data) || (data.last_reservation_id is string && (data.last_reservation_id == '' || isValidId(data.last_reservation_id))))
         && data.creado_en is timestamp
         && data.actualizado_en is timestamp;
     }
@@ -725,14 +727,16 @@ service cloud.firestore {
             && incoming().estado in ['CANCELLED', 'EXPIRED']
             && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
           ) ||
-          // Reservation stock lock (VENTA by ciudadano; DONACION by organizacion)
+          // Reservation stock lock (VENTA by ciudadano; DONACION by organizacion; supports unique reservation IDs & repeat orders)
           (
             existing().estado == 'AVAILABLE'
             && (
               (existing().modalidad == 'VENTA' && userHasActiveRole('ciudadano')) ||
               (existing().modalidad == 'DONACION' && userHasActiveRole('organizacion'))
             )
-            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'last_reservation_id', 'actualizado_en'])
+            && ('last_reservation_id' in incoming())
+            && incoming().last_reservation_id is string && isValidId(incoming().last_reservation_id)
             && incoming().cantidad_reservada > existing().cantidad_reservada
             && (incoming().cantidad_reservada + existing().cantidad_entregada) <= existing().cantidad_total
             && (
@@ -740,18 +744,29 @@ service cloud.firestore {
                 ? incoming().estado == 'RESERVED'
                 : incoming().estado == 'AVAILABLE'
             )
-            && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CONFIRMED'
-            && (incoming().cantidad_reservada - existing().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
+            && !exists(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id))
+            && existsAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id))
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.publication_id == publicationId
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.solicitante_uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.estado == 'CONFIRMED'
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.creado_en == request.time
+            && (incoming().cantidad_reservada - existing().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.cantidad
           ) ||
-          // Reservation cancellation stock release
+          // Reservation cancellation stock release (validates exact reservation transitioning CONFIRMED -> CANCELLED)
           (
             !(existing().estado in ['COMPLETED', 'CANCELLED'])
-            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'last_reservation_id', 'actualizado_en'])
+            && ('last_reservation_id' in incoming())
+            && incoming().last_reservation_id is string && isValidId(incoming().last_reservation_id)
             && incoming().cantidad_reservada < existing().cantidad_reservada
             && incoming().cantidad_reservada >= 0
             && incoming().estado == 'AVAILABLE'
-            && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CANCELLED'
-            && (existing().cantidad_reservada - incoming().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
+            && exists(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id))
+            && get(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.estado == 'CONFIRMED'
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.publication_id == publicationId
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.solicitante_uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.estado == 'CANCELLED'
+            && (existing().cantidad_reservada - incoming().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(incoming().last_reservation_id)).data.cantidad
           ) ||
           // Pickup confirmation: ONLY owning 'empresa' confirms deliveries of its publications
           (
@@ -789,7 +804,6 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(reservationId)
         && isValidReservation(incoming())
-        && reservationId == (incoming().publication_id + '_' + request.auth.uid)
         && incoming().solicitante_uid == request.auth.uid
         && incoming().estado == 'CONFIRMED'
         && incoming().creado_en == request.time

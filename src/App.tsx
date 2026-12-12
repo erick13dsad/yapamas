@@ -53,8 +53,6 @@ import {
   registerCitizenProfileInFirestore,
   releaseMidisCodeClaimInFirestore,
   reservePublicationTransaction,
-  seedDemoMidisOllasInFirestore,
-  seedSamplePublicationsInFirestore,
   signInWithGoogle,
   signOutUser,
   syncPublicProjectionsForSignedInUser,
@@ -256,6 +254,8 @@ export default function App() {
   // Real-time notifications inbox filtered by destino_uid + activeViewRole
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [notificationWarning, setNotificationWarning] = useState<string | null>(null);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   // Role-scoped Gemini AI Assistant drawer & merchant draft handoff
@@ -561,11 +561,13 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !firebaseUser || !profile) {
       setNotifications([]);
+      setNotificationsError(null);
       setLoadingNotifications(false);
       return;
     }
 
     setLoadingNotifications(true);
+    setNotificationsError(null);
     const q = query(
       collection(db, 'notifications'),
       where('destino_uid', '==', profile.uid),
@@ -580,11 +582,15 @@ export default function App() {
           .map((d) => mapNotificationDoc(d.id, d.data()))
           .sort((a, b) => b.creadaEnMs - a.creadaEnMs);
         setNotifications(mapped);
+        setNotificationsError(null);
         setLoadingNotifications(false);
       },
       (error) => {
         setLoadingNotifications(false);
-        console.warn('Notifications listener warning:', error);
+        console.error('[Yapamas] Notifications listener error:', error);
+        setNotificationsError(
+          'No pudimos sincronizar tu buzón de notificaciones. Revisa los permisos o recarga la página.'
+        );
       }
     );
 
@@ -730,7 +736,9 @@ export default function App() {
   }, [authReady, firebaseUser, isAdmin, profile]);
 
   useEffect(() => {
-    void loadPublicBusinessesForMap().then(setMapBusinesses);
+    void loadPublicBusinessesForMap()
+      .then(setMapBusinesses)
+      .catch((err) => console.error('[Yapamas] Error cargando comercios para el mapa:', err));
   }, [route]);
 
   useEffect(() => {
@@ -739,7 +747,9 @@ export default function App() {
       return;
     }
     if (profile.roles.includes('empresa') || isAdmin) {
-      void loadActiveOrganizationsDirectoryForMap().then(setMapOrganizations);
+      void loadActiveOrganizationsDirectoryForMap()
+        .then(setMapOrganizations)
+        .catch((err) => console.error('[Yapamas] Error cargando ollas para el mapa:', err));
     } else {
       setMapOrganizations([]);
     }
@@ -920,23 +930,22 @@ export default function App() {
     navigateToPath('/', true);
   };
 
+  const reportNotificationIssue = useCallback((context: string, result: { ok: boolean; error?: string }) => {
+    if (!result.ok) {
+      const msg = result.error || `No se pudo enviar la notificación (${context}).`;
+      console.error(`[Yapamas] Notification dispatch failed (${context}):`, msg);
+      setNotificationWarning(msg);
+    }
+  }, []);
+
   const handleCreatePublication = async (input: ManualPublicationInput) => {
     if (!profile || !profile.roles.includes('empresa') || !business || business.estado !== 'ACTIVO') {
       throw new Error('Solo cuentas con rol empresa activo pueden crear publicaciones.');
     }
     const pubId = await createManualPublicationInFirestore(profile.uid, business, input);
     if (input.modalidad === 'DONACION') {
-      void notifyDonationPublishedOnServer(pubId);
-    }
-  };
-
-  const handleSeedSamples = async () => {
-    if (!profile || !profile.roles.includes('empresa') || !business || business.estado !== 'ACTIVO') {
-      throw new Error('Solo cuentas con rol empresa activo pueden publicar excedentes.');
-    }
-    const seeded = await seedSamplePublicationsInFirestore(profile.uid, business);
-    for (const donationId of seeded.donationIds) {
-      void notifyDonationPublishedOnServer(donationId);
+      const notifyRes = await notifyDonationPublishedOnServer(pubId);
+      reportNotificationIssue('donacion-publicada', notifyRes);
     }
   };
 
@@ -948,20 +957,27 @@ export default function App() {
       throw new Error('Debes iniciar sesión para reservar.');
     }
     const reservation = await reservePublicationTransaction(item.id, quantity, profile);
-    void notifyReservationEventOnServer(reservation.id, 'CREATED');
+    void notifyReservationEventOnServer(reservation.id, 'CREATED').then((res) =>
+      reportNotificationIssue('reserva-creada', res)
+    );
     return reservation;
   };
 
-  const handleReserveDonation = async (item: SurplusItem): Promise<Reservation> => {
+  const handleReserveDonation = async (
+    item: SurplusItem,
+    quantity?: number
+  ): Promise<Reservation> => {
     if (!profile || !profile.roles.includes('organizacion')) {
       throw new Error('Solo organizaciones (ollas comunes verificadas) pueden reservar donaciones.');
     }
-    const reservation = await reservePublicationTransaction(
-      item.id,
-      Math.max(1, item.availableQty),
-      profile
+    const qty = Math.min(
+      Math.max(1, quantity ?? Math.max(1, item.availableQty)),
+      Math.max(1, item.availableQty)
     );
-    void notifyReservationEventOnServer(reservation.id, 'CREATED');
+    const reservation = await reservePublicationTransaction(item.id, qty, profile);
+    void notifyReservationEventOnServer(reservation.id, 'CREATED').then((res) =>
+      reportNotificationIssue('donacion-reservada', res)
+    );
     return reservation;
   };
 
@@ -970,7 +986,7 @@ export default function App() {
     quantity: number
   ): Promise<Reservation> => {
     if (item.mode === 'DONACION') {
-      return handleReserveDonation(item);
+      return handleReserveDonation(item, quantity);
     }
     return handleConfirmReservation(item, quantity);
   };
@@ -980,7 +996,9 @@ export default function App() {
       throw new Error('Solo la empresa dueña puede confirmar entregas de sus publicaciones.');
     }
     await confirmPickupTransaction(reservationId, expectedCode);
-    void notifyReservationEventOnServer(reservationId, 'PICKED_UP');
+    void notifyReservationEventOnServer(reservationId, 'PICKED_UP').then((res) =>
+      reportNotificationIssue('recogida-confirmada', res)
+    );
     if (route === 'impacto' || route === 'admin') {
       void refreshImpact();
     }
@@ -988,7 +1006,9 @@ export default function App() {
 
   const handleCancelReservation = async (reservationId: string) => {
     await cancelReservationTransaction(reservationId);
-    void notifyReservationEventOnServer(reservationId, 'CANCELLED');
+    void notifyReservationEventOnServer(reservationId, 'CANCELLED').then((res) =>
+      reportNotificationIssue('reserva-cancelada', res)
+    );
   };
 
   const handleMerchantPublicationAction = async (
@@ -999,7 +1019,8 @@ export default function App() {
     if (action === 'CANCELLED' || action === 'EXPIRED') {
       await updatePublicationStatusByMerchant(publicationId, action);
     }
-    await notifyPublicationEventOnServer(publicationId, action);
+    const notifyRes = await notifyPublicationEventOnServer(publicationId, action);
+    reportNotificationIssue(`publicacion-${action}`, notifyRes);
   };
 
   const handleMarkNotificationRead = async (notificationId: string) => {
@@ -1098,12 +1119,6 @@ export default function App() {
       await refreshProfileBundle(profile.uid);
     }
     return summary;
-  };
-
-  const handleSeedDemoMidisOllas = async () => {
-    const result = await seedDemoMidisOllasInFirestore();
-    await refreshPadronStats();
-    return result;
   };
 
   const pendingMessage = useMemo(() => {
@@ -1245,6 +1260,26 @@ export default function App() {
         </div>
       )}
 
+      {notificationWarning && (
+        <div className="max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin pt-gutter-sm">
+          <div
+            role="status"
+            className="p-gutter-sm md:p-gutter-md rounded-md bg-surface neu-inset border border-warning flex items-center justify-between gap-gutter-sm"
+          >
+            <p className="font-body text-label-sm md:text-body-md text-on-surface">
+              Aviso de notificaciones: {notificationWarning}
+            </p>
+            <button
+              type="button"
+              onClick={() => setNotificationWarning(null)}
+              className="font-label text-label-sm text-primary shrink-0"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* PUBLIC ROUTE: / */}
       {route === 'catalogo' && (
         <CitizenCatalogView
@@ -1252,8 +1287,6 @@ export default function App() {
           businesses={mapBusinesses}
           loading={loadingPublicCatalog && (!profile || loadingAuthPublications)}
           isAuthenticated={Boolean(profile)}
-          canSeedSamples={Boolean(profile?.roles.includes('empresa') && business)}
-          onSeedSamples={profile?.roles.includes('empresa') && business ? handleSeedSamples : undefined}
           onOpenDetail={handleOpenDetail}
           onRequireAuthForReserve={handleRequireAuthForReserve}
           resumedReserveDraft={resumedReserveDraft}
@@ -1328,7 +1361,6 @@ export default function App() {
           assistantDraft={assistantDraft}
           onClearAssistantDraft={handleClearAssistantDraft}
           onCreatePublication={handleCreatePublication}
-          onSeedSamples={handleSeedSamples}
           onConfirmPickup={handleConfirmPickup}
           onPublicationAction={handleMerchantPublicationAction}
         />
@@ -1343,6 +1375,7 @@ export default function App() {
           businesses={mapBusinesses}
           activeReservations={pendingPickups}
           historyReservations={completedPickups}
+          allReservations={reservations}
           loading={loadingAuthPublications}
           onReserveDonation={handleReserveDonation}
           onCancelReservation={handleCancelReservation}
@@ -1365,7 +1398,6 @@ export default function App() {
           onLookupMidisCode={lookupMidisOllaByCode}
           onReleaseMidisCode={handleReleaseMidisCode}
           onMigrateUserRoles={handleMigrateUserRoles}
-          onSeedDemoMidisOllas={handleSeedDemoMidisOllas}
         />
       )}
 
@@ -1375,6 +1407,7 @@ export default function App() {
           activeViewRole={activeViewRole}
           notifications={notifications}
           loading={loadingNotifications}
+          error={notificationsError}
           onClose={() => setNotificationsOpen(false)}
           onMarkRead={handleMarkNotificationRead}
           onMarkAllRead={handleMarkAllNotificationsRead}

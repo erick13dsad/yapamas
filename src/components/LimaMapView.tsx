@@ -23,6 +23,53 @@ export interface ReferenceMapPin {
   approximate?: boolean;
 }
 
+function isValidLimaCoord(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -12.55 &&
+    lat <= -11.55 &&
+    lng >= -77.35 &&
+    lng <= -76.55
+  );
+}
+
+/**
+ * Only offsets markers that share the same rounded coordinate (~11m bucket) so
+ * single pins stay at their exact location while stacked pins remain clickable.
+ */
+function buildCollisionSafePositions(
+  entries: Array<{ key: string; lat: number; lng: number }>
+): Record<string, { lat: number; lng: number }> {
+  const buckets = new Map<string, Array<{ key: string; lat: number; lng: number }>>();
+  for (const entry of entries) {
+    const bucketKey = `${entry.lat.toFixed(4)},${entry.lng.toFixed(4)}`;
+    const list = buckets.get(bucketKey);
+    if (list) {
+      list.push(entry);
+    } else {
+      buckets.set(bucketKey, [entry]);
+    }
+  }
+
+  const out: Record<string, { lat: number; lng: number }> = {};
+  for (const group of buckets.values()) {
+    if (group.length === 1) {
+      out[group[0].key] = { lat: group[0].lat, lng: group[0].lng };
+      continue;
+    }
+    const radius = group.length <= 4 ? 0.00022 : 0.0003;
+    group.forEach((entry, idx) => {
+      const angle = (2 * Math.PI * idx) / group.length;
+      out[entry.key] = {
+        lat: entry.lat + Math.cos(angle) * radius,
+        lng: entry.lng + Math.sin(angle) * radius,
+      };
+    });
+  }
+  return out;
+}
+
 type SelectedEntity =
   | { kind: 'publication'; id: string }
   | { kind: 'business'; id: string }
@@ -140,29 +187,38 @@ function GoogleMapInteractiveCanvas({
       ? organizations.find((o) => o.org_uid === selectedEntity.id) ?? null
       : null;
 
-  const visibleItems = showPublications ? items : [];
-  const visibleBusinesses = showBusinesses ? businesses : [];
-  const visibleOrganizations = showOrganizations ? organizations : [];
+  const visibleItems = (showPublications ? items : []).filter((i) =>
+    isValidLimaCoord(i.lat, i.lng)
+  );
+  const visibleBusinesses = (showBusinesses ? businesses : []).filter((b) =>
+    isValidLimaCoord(b.lat, b.lng)
+  );
+  const visibleOrganizations = (showOrganizations ? organizations : []).filter((o) =>
+    isValidLimaCoord(o.lat, o.lng)
+  );
+  const validReferencePin =
+    referencePin && isValidLimaCoord(referencePin.lat, referencePin.lng) ? referencePin : null;
 
-  const allPoints: Array<{ lat: number; lng: number }> = [];
-  if (referencePin && Number.isFinite(referencePin.lat) && Number.isFinite(referencePin.lng)) {
-    allPoints.push({ lat: referencePin.lat, lng: referencePin.lng });
-  }
-  for (const item of visibleItems) {
-    if (Number.isFinite(item.lat) && Number.isFinite(item.lng)) {
-      allPoints.push({ lat: item.lat, lng: item.lng });
-    }
+  const markerEntries: Array<{ key: string; lat: number; lng: number }> = [];
+  if (validReferencePin) {
+    markerEntries.push({
+      key: 'ref',
+      lat: validReferencePin.lat,
+      lng: validReferencePin.lng,
+    });
   }
   for (const biz of visibleBusinesses) {
-    if (Number.isFinite(biz.lat) && Number.isFinite(biz.lng)) {
-      allPoints.push({ lat: biz.lat, lng: biz.lng });
-    }
+    markerEntries.push({ key: `biz-${biz.id}`, lat: biz.lat, lng: biz.lng });
   }
   for (const org of visibleOrganizations) {
-    if (Number.isFinite(org.lat) && Number.isFinite(org.lng)) {
-      allPoints.push({ lat: org.lat, lng: org.lng });
-    }
+    markerEntries.push({ key: `org-${org.org_uid}`, lat: org.lat, lng: org.lng });
   }
+  for (const item of visibleItems) {
+    markerEntries.push({ key: `pub-${item.id}`, lat: item.lat, lng: item.lng });
+  }
+
+  const safePosByKey = buildCollisionSafePositions(markerEntries);
+  const allPoints = markerEntries.map((m) => ({ lat: m.lat, lng: m.lng }));
 
   const initialCenter = allPoints[0] ?? LIMA_DEFAULT_CENTER;
   const pointsKey = allPoints.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join('|');
@@ -266,38 +322,38 @@ function GoogleMapInteractiveCanvas({
           <FitMapBounds pointsKey={pointsKey} points={allPoints} />
 
           {/* Reference Pin (Olla Común or Merchant Business location) */}
-          {referencePin && (
+          {validReferencePin && (
             <AdvancedMarker
-              position={{ lat: referencePin.lat, lng: referencePin.lng }}
+              position={safePosByKey.ref || { lat: validReferencePin.lat, lng: validReferencePin.lng }}
               title={
-                referencePin.approximate
-                  ? `${referencePin.label} (Ubicación aproximada)`
-                  : referencePin.label
+                validReferencePin.approximate
+                  ? `${validReferencePin.label} (Ubicación aproximada)`
+                  : validReferencePin.label
               }
               zIndex={45}
             >
               <div className="flex flex-col items-center">
                 <div
                   className={`px-2 py-0.5 mb-1 rounded-full font-label text-label-sm shadow whitespace-nowrap flex items-center gap-1 ${
-                    referencePin.approximate
+                    validReferencePin.approximate
                       ? 'bg-warning text-on-warning border border-dashed border-white'
                       : 'bg-on-surface text-surface'
                   }`}
                 >
-                  <span>{referencePin.label}</span>
-                  {referencePin.approximate && (
+                  <span>{validReferencePin.label}</span>
+                  {validReferencePin.approximate && (
                     <span className="font-code text-[11px]">· Ubicación aproximada</span>
                   )}
                 </div>
                 <div
                   className={
-                    referencePin.approximate
+                    validReferencePin.approximate
                       ? 'p-1 rounded-full border-2 border-dashed border-amber-700 bg-amber-500/20'
                       : ''
                   }
                 >
                   <Pin
-                    background={referencePin.approximate ? '#B45309' : '#0F172A'}
+                    background={validReferencePin.approximate ? '#B45309' : '#0F172A'}
                     borderColor="#FFFFFF"
                     glyphColor="#FFFFFF"
                     scale={1.1}
@@ -313,7 +369,7 @@ function GoogleMapInteractiveCanvas({
             return (
               <AdvancedMarker
                 key={`biz-${biz.id}`}
-                position={{ lat: biz.lat, lng: biz.lng }}
+                position={safePosByKey[`biz-${biz.id}`] || { lat: biz.lat, lng: biz.lng }}
                 title={`${biz.nombre} · ${biz.rubro} (${biz.distrito})`}
                 zIndex={isSelected ? 48 : 15}
                 onClick={() => setSelectedEntity({ kind: 'business', id: biz.id })}
@@ -341,7 +397,7 @@ function GoogleMapInteractiveCanvas({
             return (
               <AdvancedMarker
                 key={`org-${org.org_uid}`}
-                position={{ lat: org.lat, lng: org.lng }}
+                position={safePosByKey[`org-${org.org_uid}`] || { lat: org.lat, lng: org.lng }}
                 title={
                   isApprox
                     ? `${org.nombre} · Ubicación aproximada (${org.distrito})`
@@ -371,16 +427,10 @@ function GoogleMapInteractiveCanvas({
             );
           })}
 
-          {/* Publication Markers */}
-          {visibleItems.map((item, idx) => {
+          {/* Publication Markers (exact coords; only spiderfied when sharing coordinates) */}
+          {visibleItems.map((item) => {
             const isSelected = selectedPublication?.id === item.id;
-            const sameCoordOffset =
-              items.length > 1
-                ? {
-                    lat: item.lat + Math.cos(idx * 1.4) * (variant === 'merchant' ? 0.00035 : 0.00018),
-                    lng: item.lng + Math.sin(idx * 1.4) * (variant === 'merchant' ? 0.00035 : 0.00018),
-                  }
-                : { lat: item.lat, lng: item.lng };
+            const pos = safePosByKey[`pub-${item.id}`] || { lat: item.lat, lng: item.lng };
 
             const pillLabel =
               item.mode === 'DONACION'
@@ -390,7 +440,7 @@ function GoogleMapInteractiveCanvas({
             return (
               <AdvancedMarker
                 key={item.id}
-                position={sameCoordOffset}
+                position={pos}
                 title={`${item.title} · ${item.businessName}`}
                 zIndex={isSelected ? 52 : 30}
                 onClick={() => setSelectedEntity({ kind: 'publication', id: item.id })}

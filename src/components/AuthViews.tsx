@@ -57,7 +57,7 @@ export function AuthViews({
         nombre: fullName || firebaseUser.displayName || 'Ciudadano Yapamas',
         email: firebaseUser.email || 'usuario@yapamas.pe',
         distrito: district,
-        fotoUrl: firebaseUser.photoURL || '',
+        fotoUrl: '',
       });
     } catch (err) {
       setLocalError(

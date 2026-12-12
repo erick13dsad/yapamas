@@ -95,6 +95,7 @@ export interface Reservation {
   pickupCode: string;
   status: 'CONFIRMED' | 'PICKED_UP' | 'CANCELLED';
   createdAt: string;
+  createdAtMs: number;
 }
 
 export interface MidisOllaRecord {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { AppRoute, UserProfile, UserRole } from '../types/yapamas';
+import { InitialAvatar } from './InitialAvatar';
 
 interface AppShellProps {
   route: AppRoute;
@@ -103,7 +104,7 @@ export function AppShell({
   > = {
     ciudadano: [
       { id: 'catalogo', label: 'Catálogo', mobileLabel: 'Catálogo', icon: 'storefront' },
-      { id: 'reservas', label: 'Mis reservas', mobileLabel: 'Reservas', icon: 'receipt_long' },
+      { id: 'reservas', label: 'Mis pedidos', mobileLabel: 'Pedidos', icon: 'receipt_long' },
       { id: 'impacto', label: 'Impacto', mobileLabel: 'Impacto', icon: 'monitoring' },
     ],
     empresa: [
@@ -285,19 +286,9 @@ export function AppShell({
                   onClick={() => setMenuOpen((prev) => !prev)}
                   aria-expanded={menuOpen}
                   aria-label="Menú de cuenta"
-                  className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 overflow-hidden"
+                  className="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface neu-raised-sm hover:brightness-95 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2"
                 >
-                  {user.fotoUrl ? (
-                    <img
-                      src={user.fotoUrl}
-                      alt={user.nombre}
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
-                      person
-                    </span>
-                  )}
+                  <InitialAvatar name={user.nombre} size="md" />
                 </button>
 
                 {menuOpen && (
@@ -305,12 +296,19 @@ export function AppShell({
                     role="menu"
                     className="absolute right-0 top-14 w-72 p-gutter-md rounded-md bg-surface neu-raised border border-outline-variant flex flex-col gap-gutter-sm z-50"
                   >
-                    <div className="pb-gutter-sm border-b border-outline-variant flex flex-col gap-gutter-xs">
-                      <span className="font-title text-title-md text-on-surface truncate">{user.nombre}</span>
-                      <span className="font-body text-label-sm text-on-surface-variant truncate">{user.email}</span>
-                      <span className="font-code text-label-sm text-primary uppercase">
-                        Roles: {grantedRoles.join(' + ')}
-                      </span>
+                    <div className="pb-gutter-sm border-b border-outline-variant flex items-center gap-gutter-sm">
+                      <InitialAvatar name={user.nombre} size="sm" />
+                      <div className="min-w-0 flex flex-col gap-0.5">
+                        <span className="font-title text-title-md text-on-surface truncate">
+                          {user.nombre}
+                        </span>
+                        <span className="font-body text-label-sm text-on-surface-variant truncate">
+                          {user.email}
+                        </span>
+                        <span className="font-code text-label-sm text-primary uppercase">
+                          Roles: {grantedRoles.join(' + ')}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Profile button (for basic edits & "Quiero participar como") */}

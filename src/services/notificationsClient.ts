@@ -98,11 +98,16 @@ export async function markAllNotificationsAsReadInFirestore(
   }
 }
 
-export async function notifyDonationPublishedOnServer(publicationId: string): Promise<{
+export interface ServerNotificationResult {
   ok: boolean;
   notifiedCount: number;
   aiUsed?: boolean;
-}> {
+  error?: string;
+}
+
+export async function notifyDonationPublishedOnServer(
+  publicationId: string
+): Promise<ServerNotificationResult> {
   try {
     const idToken = await getVerifiedIdToken();
     const res = await fetch('/api/notificaciones/donacion-publicada', {
@@ -113,29 +118,36 @@ export async function notifyDonationPublishedOnServer(publicationId: string): Pr
       },
       body: JSON.stringify({ publicationId }),
     });
-    const payload = (await res.json()) as {
+    const payload = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       notifiedCount?: number;
       aiUsed?: boolean;
+      error?: string;
     };
+    if (!res.ok || !payload.ok) {
+      const errorMsg = payload.error || `Error HTTP ${res.status} al notificar donación.`;
+      console.error('[notifications] donacion-publicada failed:', errorMsg);
+      return { ok: false, notifiedCount: 0, error: errorMsg };
+    }
     return {
-      ok: Boolean(res.ok && payload.ok),
+      ok: true,
       notifiedCount: Number(payload.notifiedCount ?? 0),
       aiUsed: Boolean(payload.aiUsed),
     };
   } catch (err) {
-    console.warn('notifyDonationPublishedOnServer warning:', err);
-    return { ok: false, notifiedCount: 0 };
+    const errorMsg = err instanceof Error ? err.message : 'Error de red al notificar donación.';
+    console.error('[notifications] notifyDonationPublishedOnServer failed:', err);
+    return { ok: false, notifiedCount: 0, error: errorMsg };
   }
 }
 
 export async function notifyReservationEventOnServer(
   reservationId: string,
   eventType: 'CREATED' | 'CANCELLED' | 'PICKED_UP'
-): Promise<void> {
+): Promise<ServerNotificationResult> {
   try {
     const idToken = await getVerifiedIdToken();
-    await fetch('/api/notificaciones/evento-reserva', {
+    const res = await fetch('/api/notificaciones/evento-reserva', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -143,15 +155,31 @@ export async function notifyReservationEventOnServer(
       },
       body: JSON.stringify({ reservationId, eventType }),
     });
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      notifiedCount?: number;
+      error?: string;
+    };
+    if (!res.ok || !payload.ok) {
+      const errorMsg = payload.error || `Error HTTP ${res.status} al notificar reserva (${eventType}).`;
+      console.error(`[notifications] evento-reserva (${eventType}) failed:`, errorMsg);
+      return { ok: false, notifiedCount: 0, error: errorMsg };
+    }
+    return {
+      ok: true,
+      notifiedCount: Number(payload.notifiedCount ?? 0),
+    };
   } catch (err) {
-    console.warn(`notifyReservationEventOnServer (${eventType}) warning:`, err);
+    const errorMsg = err instanceof Error ? err.message : 'Error de red al notificar reserva.';
+    console.error(`[notifications] notifyReservationEventOnServer (${eventType}) failed:`, err);
+    return { ok: false, notifiedCount: 0, error: errorMsg };
   }
 }
 
 export async function notifyPublicationEventOnServer(
   publicationId: string,
   eventType: 'CANCELLED' | 'EXPIRED' | 'EXPIRING_SOON'
-): Promise<{ ok: boolean; notifiedCount: number }> {
+): Promise<ServerNotificationResult> {
   try {
     const idToken = await getVerifiedIdToken();
     const res = await fetch('/api/notificaciones/evento-publicacion', {
@@ -162,13 +190,23 @@ export async function notifyPublicationEventOnServer(
       },
       body: JSON.stringify({ publicationId, eventType }),
     });
-    const payload = (await res.json()) as { ok?: boolean; notifiedCount?: number };
+    const payload = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      notifiedCount?: number;
+      error?: string;
+    };
+    if (!res.ok || !payload.ok) {
+      const errorMsg = payload.error || `Error HTTP ${res.status} al notificar publicación (${eventType}).`;
+      console.error(`[notifications] evento-publicacion (${eventType}) failed:`, errorMsg);
+      return { ok: false, notifiedCount: 0, error: errorMsg };
+    }
     return {
-      ok: Boolean(res.ok && payload.ok),
+      ok: true,
       notifiedCount: Number(payload.notifiedCount ?? 0),
     };
   } catch (err) {
-    console.warn(`notifyPublicationEventOnServer (${eventType}) warning:`, err);
-    return { ok: false, notifiedCount: 0 };
+    const errorMsg = err instanceof Error ? err.message : 'Error de red al notificar publicación.';
+    console.error(`[notifications] notifyPublicationEventOnServer (${eventType}) failed:`, err);
+    return { ok: false, notifiedCount: 0, error: errorMsg };
   }
 }
