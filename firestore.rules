@@ -1,0 +1,468 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'bonifaciorosalesgean@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'nombre', 'email', 'rol', 'distrito', 'estado', 'creado_en', 'actualizado_en'])
+        && data.keys().hasOnly(['uid', 'nombre', 'email', 'rol', 'distrito', 'estado', 'creado_en', 'actualizado_en'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.rol is string && data.rol in ['ciudadano', 'comercio', 'organizacion', 'admin']
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
+        && data.creado_en is timestamp
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['owner_uid', 'nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'estado', 'creado_en', 'actualizado_en'])
+        && data.keys().hasOnly(['owner_uid', 'nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'estado', 'creado_en', 'actualizado_en'])
+        && data.owner_uid is string && isValidId(data.owner_uid)
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.rubro is string && data.rubro.size() >= 1 && data.rubro.size() <= 80
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 200
+        && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
+        && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && data.ubicacion_confirmada is bool
+        && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
+        && data.creado_en is timestamp
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidOrganization(data) {
+      return data.keys().hasAll(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
+        && data.keys().hasOnly(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
+        && data.owner_uid is string && isValidId(data.owner_uid)
+        && data.codigo_olla_comun is string && data.codigo_olla_comun.size() >= 3 && data.codigo_olla_comun.size() <= 40 && data.codigo_olla_comun.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 200
+        && data.ubigeo is string && data.ubigeo.size() == 6 && data.ubigeo.matches('^[0-9]{6}$')
+        && data.beneficiarios_padron is number && data.beneficiarios_padron >= 1 && data.beneficiarios_padron <= 5000
+        && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
+        && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && data.declaracion_representante is bool && data.declaracion_representante == true
+        && data.fecha_declaracion is timestamp
+        && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidPublication(data) {
+      return data.keys().hasAll([
+          'business_id', 'owner_uid', 'business_name', 'district', 'address', 'lat', 'lng',
+          'producto', 'categoria', 'categoria_label', 'modalidad', 'unidad',
+          'cantidad_total', 'cantidad_reservada', 'cantidad_entregada', 'peso_unitario_g',
+          'precio_original', 'precio_recuperativo', 'recogida_desde', 'recogida_hasta',
+          'foto_url', 'declaracion_conservacion', 'estado', 'creado_en', 'actualizado_en'
+        ])
+        && data.keys().hasOnly([
+          'business_id', 'owner_uid', 'business_name', 'district', 'address', 'lat', 'lng',
+          'producto', 'categoria', 'categoria_label', 'modalidad', 'unidad',
+          'cantidad_total', 'cantidad_reservada', 'cantidad_entregada', 'peso_unitario_g',
+          'precio_original', 'precio_recuperativo', 'recogida_desde', 'recogida_hasta',
+          'foto_url', 'declaracion_conservacion', 'estado', 'creado_en', 'actualizado_en'
+        ])
+        && data.business_id is string && isValidId(data.business_id)
+        && data.owner_uid is string && isValidId(data.owner_uid)
+        && data.business_name is string && data.business_name.size() >= 1 && data.business_name.size() <= 120
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 200
+        && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
+        && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && data.producto is string && data.producto.size() >= 1 && data.producto.size() <= 140
+        && data.categoria is string && data.categoria in ['panaderia', 'frutas', 'comidas', 'lacteos']
+        && data.categoria_label is string && data.categoria_label.size() >= 1 && data.categoria_label.size() <= 60
+        && data.modalidad is string && data.modalidad in ['VENTA', 'DONACION']
+        && data.unidad is string && data.unidad.size() >= 1 && data.unidad.size() <= 30
+        && data.cantidad_total is number && data.cantidad_total >= 1 && data.cantidad_total <= 5000
+        && data.cantidad_reservada is number && data.cantidad_reservada >= 0 && data.cantidad_reservada <= data.cantidad_total
+        && data.cantidad_entregada is number && data.cantidad_entregada >= 0 && data.cantidad_entregada <= data.cantidad_total
+        && (data.cantidad_reservada + data.cantidad_entregada) <= data.cantidad_total
+        && data.peso_unitario_g is number && data.peso_unitario_g >= 10 && data.peso_unitario_g <= 50000
+        && data.precio_original is number && data.precio_original >= 0 && data.precio_original <= 5000
+        && data.precio_recuperativo is number && data.precio_recuperativo >= 0 && data.precio_recuperativo <= data.precio_original
+        && (data.modalidad != 'DONACION' || data.precio_recuperativo == 0)
+        && data.recogida_desde is string && data.recogida_desde.size() >= 4 && data.recogida_desde.size() <= 10
+        && data.recogida_hasta is string && data.recogida_hasta.size() >= 4 && data.recogida_hasta.size() <= 10
+        && data.foto_url is string && data.foto_url.size() <= 1000
+        && data.declaracion_conservacion is bool && data.declaracion_conservacion == true
+        && data.estado is string && data.estado in ['AVAILABLE', 'RESERVED', 'COMPLETED', 'EXPIRED', 'CANCELLED']
+        && data.creado_en is timestamp
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidReservation(data) {
+      return data.keys().hasAll([
+          'publication_id', 'owner_uid', 'solicitante_uid', 'solicitante_nombre', 'tipo',
+          'business_name', 'address', 'district', 'item_title', 'pickup_window',
+          'cantidad', 'unidad', 'precio_total', 'precio_original', 'precio_recuperativo',
+          'peso_unitario_g', 'modalidad', 'codigo_recogida', 'estado', 'creado_en', 'actualizado_en'
+        ])
+        && data.keys().hasOnly([
+          'publication_id', 'owner_uid', 'solicitante_uid', 'solicitante_nombre', 'tipo',
+          'business_name', 'address', 'district', 'item_title', 'pickup_window',
+          'cantidad', 'unidad', 'precio_total', 'precio_original', 'precio_recuperativo',
+          'peso_unitario_g', 'modalidad', 'codigo_recogida', 'estado', 'creado_en', 'actualizado_en'
+        ])
+        && data.publication_id is string && isValidId(data.publication_id)
+        && data.owner_uid is string && isValidId(data.owner_uid)
+        && data.solicitante_uid is string && isValidId(data.solicitante_uid)
+        && data.solicitante_nombre is string && data.solicitante_nombre.size() >= 1 && data.solicitante_nombre.size() <= 120
+        && data.tipo is string && data.tipo in ['CIUDADANO', 'ORGANIZACION']
+        && data.business_name is string && data.business_name.size() >= 1 && data.business_name.size() <= 120
+        && data.address is string && data.address.size() >= 1 && data.address.size() <= 200
+        && data.district is string && data.district.size() >= 1 && data.district.size() <= 80
+        && data.item_title is string && data.item_title.size() >= 1 && data.item_title.size() <= 160
+        && data.pickup_window is string && data.pickup_window.size() >= 3 && data.pickup_window.size() <= 40
+        && data.cantidad is number && data.cantidad >= 1 && data.cantidad <= 1000
+        && data.unidad is string && data.unidad.size() >= 1 && data.unidad.size() <= 30
+        && data.precio_total is number && data.precio_total >= 0 && data.precio_total <= 50000
+        && data.precio_original is number && data.precio_original >= 0 && data.precio_original <= 5000
+        && data.precio_recuperativo is number && data.precio_recuperativo >= 0 && data.precio_recuperativo <= data.precio_original
+        && data.peso_unitario_g is number && data.peso_unitario_g >= 10 && data.peso_unitario_g <= 50000
+        && data.modalidad is string && data.modalidad in ['VENTA', 'DONACION']
+        && (data.modalidad != 'DONACION' || data.precio_total == 0)
+        && data.codigo_recogida is string && data.codigo_recogida.size() >= 6 && data.codigo_recogida.size() <= 16 && data.codigo_recogida.matches('^YAP-[A-Z0-9]{4,8}$')
+        && data.estado is string && data.estado in ['CONFIRMED', 'PICKED_UP', 'CANCELLED']
+        && data.creado_en is timestamp
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidImpactEvent(data) {
+      return data.keys().hasAll([
+          'reservation_id', 'publication_id', 'owner_uid', 'solicitante_uid',
+          'kg', 'ahorro', 'raciones_estimadas', 'tipo', 'distrito', 'fecha'
+        ])
+        && data.keys().hasOnly([
+          'reservation_id', 'publication_id', 'owner_uid', 'solicitante_uid',
+          'kg', 'ahorro', 'raciones_estimadas', 'tipo', 'distrito', 'fecha'
+        ])
+        && data.reservation_id is string && isValidId(data.reservation_id)
+        && data.publication_id is string && isValidId(data.publication_id)
+        && data.owner_uid is string && isValidId(data.owner_uid)
+        && data.solicitante_uid is string && isValidId(data.solicitante_uid)
+        && data.kg is number && data.kg >= 0 && data.kg <= 10000
+        && data.ahorro is number && data.ahorro >= 0 && data.ahorro <= 100000
+        && data.raciones_estimadas is number && data.raciones_estimadas >= 0 && data.raciones_estimadas <= 10000
+        && data.tipo is string && data.tipo in ['VENTA', 'DONACION']
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.fecha is timestamp;
+    }
+
+    // --- Collection: admins ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && resource.data.granted_at is timestamp;
+      allow create, update, delete: if false;
+    }
+
+    // --- Collection: users (PII strictly isolated) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().rol in ['ciudadano', 'comercio', 'organizacion']
+        && incoming().estado == 'ACTIVO'
+        && incoming().creado_en == request.time
+        && incoming().actualizado_en == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().creado_en == existing().creado_en
+        && incoming().actualizado_en == request.time
+        && (
+          // Tier 1: Admin can revoke/reactivate or switch role
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'rol', 'actualizado_en'])) ||
+          // Tier 2: Owner can update own name/district only (never rol or estado)
+          (isOwner(userId) && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'distrito', 'actualizado_en']))
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: businesses ---
+    match /businesses/{businessId} {
+      allow get: if isSignedIn() && isValidId(businessId) && (existing().estado == 'ACTIVO' || existing().owner_uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.estado == 'ACTIVO' || resource.data.owner_uid == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().owner_uid == request.auth.uid
+        && incoming().estado == 'ACTIVO'
+        && incoming().creado_en == request.time
+        && incoming().actualizado_en == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().owner_uid == existing().owner_uid
+        && incoming().creado_en == existing().creado_en
+        && incoming().actualizado_en == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
+          (existing().owner_uid == request.auth.uid && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'actualizado_en']))
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: organizations ---
+    match /organizations/{orgId} {
+      allow get: if isSignedIn() && isValidId(orgId) && (existing().owner_uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.owner_uid == request.auth.uid || isAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(orgId)
+        && isValidOrganization(incoming())
+        && incoming().owner_uid == request.auth.uid
+        && incoming().estado == 'ACTIVO'
+        && incoming().fecha_declaracion == request.time
+        && incoming().actualizado_en == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(orgId)
+        && isValidOrganization(incoming())
+        && incoming().owner_uid == existing().owner_uid
+        && incoming().codigo_olla_comun == existing().codigo_olla_comun
+        && incoming().fecha_declaracion == existing().fecha_declaracion
+        && incoming().actualizado_en == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
+          (existing().owner_uid == request.auth.uid && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['direccion', 'lat', 'lng', 'actualizado_en']))
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: publications ---
+    match /publications/{publicationId} {
+      allow get: if isSignedIn() && isValidId(publicationId) && (
+        existing().estado in ['AVAILABLE', 'RESERVED'] ||
+        existing().owner_uid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.estado in ['AVAILABLE', 'RESERVED'] ||
+        resource.data.owner_uid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(publicationId)
+        && isValidPublication(incoming())
+        && incoming().owner_uid == request.auth.uid
+        && incoming().cantidad_reservada == 0
+        && incoming().cantidad_entregada == 0
+        && incoming().estado == 'AVAILABLE'
+        && incoming().creado_en == request.time
+        && incoming().actualizado_en == request.time
+        && exists(/databases/$(database)/documents/businesses/$(incoming().business_id))
+        && get(/databases/$(database)/documents/businesses/$(incoming().business_id)).data.owner_uid == request.auth.uid
+        && get(/databases/$(database)/documents/businesses/$(incoming().business_id)).data.estado == 'ACTIVO';
+
+      allow update: if isVerifiedUser()
+        && isValidId(publicationId)
+        && isValidPublication(incoming())
+        && incoming().business_id == existing().business_id
+        && incoming().owner_uid == existing().owner_uid
+        && incoming().creado_en == existing().creado_en
+        && incoming().actualizado_en == request.time
+        && (
+          // Admin override
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
+
+          // Action 1: Merchant cancels or marks expired
+          (
+            existing().owner_uid == request.auth.uid
+            && !(existing().estado in ['COMPLETED', 'CANCELLED'])
+            && incoming().estado in ['CANCELLED', 'EXPIRED']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
+          ) ||
+
+          // Action 2: Buyer reserves stock atomically with reservation creation
+          (
+            existing().estado == 'AVAILABLE'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
+            && incoming().cantidad_reservada > existing().cantidad_reservada
+            && (incoming().cantidad_reservada + existing().cantidad_entregada) <= existing().cantidad_total
+            && (
+              (incoming().cantidad_reservada + existing().cantidad_entregada) == existing().cantidad_total
+                ? incoming().estado == 'RESERVED'
+                : incoming().estado == 'AVAILABLE'
+            )
+            && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CONFIRMED'
+            && (incoming().cantidad_reservada - existing().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
+          ) ||
+
+          // Action 3: Buyer cancels reservation atomically
+          (
+            !(existing().estado in ['COMPLETED', 'CANCELLED'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
+            && incoming().cantidad_reservada < existing().cantidad_reservada
+            && incoming().cantidad_reservada >= 0
+            && incoming().estado == 'AVAILABLE'
+            && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CANCELLED'
+            && (existing().cantidad_reservada - incoming().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
+          ) ||
+
+          // Action 4: Merchant confirms delivery (moves reserved -> delivered)
+          (
+            existing().owner_uid == request.auth.uid
+            && !(existing().estado in ['COMPLETED', 'CANCELLED'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'cantidad_entregada', 'estado', 'actualizado_en'])
+            && incoming().cantidad_entregada > existing().cantidad_entregada
+            && incoming().cantidad_reservada < existing().cantidad_reservada
+            && (existing().cantidad_reservada - incoming().cantidad_reservada) == (incoming().cantidad_entregada - existing().cantidad_entregada)
+            && (
+              incoming().cantidad_entregada == existing().cantidad_total
+                ? incoming().estado == 'COMPLETED'
+                : incoming().estado in ['AVAILABLE', 'RESERVED']
+            )
+          ) ||
+
+          // Action 5: Organization confirms reception of a DONACION atomically
+          (
+            existing().modalidad == 'DONACION'
+            && !(existing().estado in ['COMPLETED', 'CANCELLED'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'cantidad_entregada', 'estado', 'actualizado_en'])
+            && incoming().cantidad_entregada > existing().cantidad_entregada
+            && incoming().cantidad_reservada < existing().cantidad_reservada
+            && (existing().cantidad_reservada - incoming().cantidad_reservada) == (incoming().cantidad_entregada - existing().cantidad_entregada)
+            && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'PICKED_UP'
+            && (incoming().cantidad_entregada - existing().cantidad_entregada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
+            && (
+              incoming().cantidad_entregada == existing().cantidad_total
+                ? incoming().estado == 'COMPLETED'
+                : incoming().estado in ['AVAILABLE', 'RESERVED']
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: reservations ---
+    match /reservations/{reservationId} {
+      allow get: if isSignedIn() && isValidId(reservationId) && (
+        existing().solicitante_uid == request.auth.uid ||
+        existing().owner_uid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.solicitante_uid == request.auth.uid ||
+        resource.data.owner_uid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(reservationId)
+        && isValidReservation(incoming())
+        && reservationId == (incoming().publication_id + '_' + request.auth.uid)
+        && incoming().solicitante_uid == request.auth.uid
+        && incoming().estado == 'CONFIRMED'
+        && incoming().creado_en == request.time
+        && incoming().actualizado_en == request.time
+        && exists(/databases/$(database)/documents/publications/$(incoming().publication_id))
+        && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.owner_uid == incoming().owner_uid
+        && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.modalidad == incoming().modalidad
+        && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.estado == 'AVAILABLE';
+
+      allow update: if isVerifiedUser()
+        && isValidId(reservationId)
+        && isValidReservation(incoming())
+        && incoming().publication_id == existing().publication_id
+        && incoming().owner_uid == existing().owner_uid
+        && incoming().solicitante_uid == existing().solicitante_uid
+        && incoming().codigo_recogida == existing().codigo_recogida
+        && incoming().creado_en == existing().creado_en
+        && incoming().actualizado_en == request.time
+        && (
+          // Admin override
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
+
+          // Terminal state lock: only CONFIRMED reservations can transition
+          (
+            existing().estado == 'CONFIRMED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
+            && (
+              // Buyer cancels own reservation
+              (existing().solicitante_uid == request.auth.uid && incoming().estado == 'CANCELLED') ||
+              // Merchant confirms delivery
+              (existing().owner_uid == request.auth.uid && incoming().estado == 'PICKED_UP') ||
+              // Organization confirms reception of a donation
+              (existing().solicitante_uid == request.auth.uid && existing().modalidad == 'DONACION' && incoming().estado == 'PICKED_UP')
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: impact_events ---
+    match /impact_events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && existing().tipo in ['VENTA', 'DONACION'];
+      allow list: if isSignedIn() && resource.data.tipo in ['VENTA', 'DONACION'];
+
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && eventId == incoming().reservation_id
+        && isValidImpactEvent(incoming())
+        && incoming().fecha == request.time
+        && (
+          incoming().owner_uid == request.auth.uid ||
+          (incoming().solicitante_uid == request.auth.uid && incoming().tipo == 'DONACION')
+        )
+        && getAfter(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.estado == 'PICKED_UP';
+
+      allow update, delete: if isAdmin();
+    }
+  }
+}

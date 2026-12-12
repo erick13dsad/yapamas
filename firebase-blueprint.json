@@ -1,0 +1,179 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Perfil de usuario autenticado en Yapamas con rol y estado.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "rol": { "type": "string", "enum": ["ciudadano", "comercio", "organizacion", "admin"] },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
+        "creado_en": { "type": "string", "format": "date-time" },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nombre", "email", "rol", "distrito", "estado", "creado_en", "actualizado_en"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Establecimiento comercial registrado que publica excedentes de alimentos.",
+      "type": "object",
+      "properties": {
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rubro": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "direccion": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "ubicacion_confirmada": { "type": "boolean" },
+        "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
+        "creado_en": { "type": "string", "format": "date-time" },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["owner_uid", "nombre", "rubro", "distrito", "direccion", "lat", "lng", "ubicacion_confirmada", "estado", "creado_en", "actualizado_en"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Olla común registrada en Yapamas vinculada al padrón MIDIS.",
+      "type": "object",
+      "properties": {
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "codigo_olla_comun": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "direccion": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "ubigeo": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "beneficiarios_padron": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "declaracion_representante": { "type": "boolean" },
+        "fecha_declaracion": { "type": "string", "format": "date-time" },
+        "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["owner_uid", "codigo_olla_comun", "nombre", "distrito", "direccion", "ubigeo", "beneficiarios_padron", "lat", "lng", "declaracion_representante", "fecha_declaracion", "estado", "actualizado_en"]
+    },
+    "Publication": {
+      "title": "Publication",
+      "description": "Excedente de alimento publicado por un comercio en modalidad venta recuperativa o donación solidaria.",
+      "type": "object",
+      "properties": {
+        "business_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "business_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "district": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "producto": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "categoria": { "type": "string", "enum": ["panaderia", "frutas", "comidas", "lacteos"] },
+        "categoria_label": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "modalidad": { "type": "string", "enum": ["VENTA", "DONACION"] },
+        "unidad": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "cantidad_total": { "type": "number" },
+        "cantidad_reservada": { "type": "number" },
+        "cantidad_entregada": { "type": "number" },
+        "peso_unitario_g": { "type": "number" },
+        "precio_original": { "type": "number" },
+        "precio_recuperativo": { "type": "number" },
+        "recogida_desde": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "recogida_hasta": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "foto_url": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "declaracion_conservacion": { "type": "boolean" },
+        "estado": { "type": "string", "enum": ["AVAILABLE", "RESERVED", "COMPLETED", "EXPIRED", "CANCELLED"] },
+        "creado_en": { "type": "string", "format": "date-time" },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["business_id", "owner_uid", "business_name", "district", "address", "lat", "lng", "producto", "categoria", "categoria_label", "modalidad", "unidad", "cantidad_total", "cantidad_reservada", "cantidad_entregada", "peso_unitario_g", "precio_original", "precio_recuperativo", "recogida_desde", "recogida_hasta", "foto_url", "declaracion_conservacion", "estado", "creado_en", "actualizado_en"]
+    },
+    "Reservation": {
+      "title": "Reservation",
+      "description": "Reserva de excedentes con código corto de recogida en tienda.",
+      "type": "object",
+      "properties": {
+        "publication_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "solicitante_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "solicitante_nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tipo": { "type": "string", "enum": ["CIUDADANO", "ORGANIZACION"] },
+        "business_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "district": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "item_title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "pickup_window": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "cantidad": { "type": "number" },
+        "unidad": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "precio_total": { "type": "number" },
+        "precio_original": { "type": "number" },
+        "precio_recuperativo": { "type": "number" },
+        "peso_unitario_g": { "type": "number" },
+        "modalidad": { "type": "string", "enum": ["VENTA", "DONACION"] },
+        "codigo_recogida": { "type": "string", "minLength": 6, "maxLength": 16, "pattern": "^YAP-[A-Z0-9]{4,8}$" },
+        "estado": { "type": "string", "enum": ["CONFIRMED", "PICKED_UP", "CANCELLED"] },
+        "creado_en": { "type": "string", "format": "date-time" },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publication_id", "owner_uid", "solicitante_uid", "solicitante_nombre", "tipo", "business_name", "address", "district", "item_title", "pickup_window", "cantidad", "unidad", "precio_total", "precio_original", "precio_recuperativo", "peso_unitario_g", "modalidad", "codigo_recogida", "estado", "creado_en", "actualizado_en"]
+    },
+    "ImpactEvent": {
+      "title": "ImpactEvent",
+      "description": "Evento de impacto registrado al confirmar la entrega o recepción de una reserva.",
+      "type": "object",
+      "properties": {
+        "reservation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publication_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "solicitante_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kg": { "type": "number" },
+        "ahorro": { "type": "number" },
+        "raciones_estimadas": { "type": "number" },
+        "tipo": { "type": "string", "enum": ["VENTA", "DONACION"] },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fecha": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reservation_id", "publication_id", "owner_uid", "solicitante_uid", "kg", "ahorro", "raciones_estimadas", "tipo", "distrito", "fecha"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Documento de rol administrador gestionado fuera del cliente.",
+      "type": "object",
+      "properties": {
+        "granted_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["granted_at"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Perfiles de usuario con rol y datos de cuenta (PII restringido al dueño o admin)."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Comercios registrados en Lima Metropolitana."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Ollas comunes validadas y vinculadas a su representante."
+    },
+    "/publications/{publicationId}": {
+      "schema": { "$ref": "#/entities/Publication" },
+      "description": "Publicaciones de excedentes alimentarios (venta recuperativa o donación)."
+    },
+    "/reservations/{reservationId}": {
+      "schema": { "$ref": "#/entities/Reservation" },
+      "description": "Reservas activas e históricas con código de recogida."
+    },
+    "/impact_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ImpactEvent" },
+      "description": "Eventos de impacto generados al confirmar entregas."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Lista de administradores del sistema (solo lectura para dueño/admin, escritura bloqueada)."
+    }
+  }
+}

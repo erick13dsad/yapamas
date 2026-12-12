@@ -1,0 +1,1033 @@
+import { signInWithPopup, signOut } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { IMAGES, LIMA_DISTRICTS } from '../data/mockData';
+import {
+  auth,
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+  storage,
+} from '../firebase';
+import type {
+  FoodCategory,
+  ImpactMetrics,
+  ManagedEntity,
+  PublicationMode,
+  Reservation,
+  SurplusItem,
+  UserProfile,
+  UserRole,
+} from '../types/yapamas';
+
+export interface BusinessRecord {
+  id: string;
+  owner_uid: string;
+  nombre: string;
+  rubro: string;
+  distrito: string;
+  direccion: string;
+  lat: number;
+  lng: number;
+  ubicacion_confirmada: boolean;
+  estado: 'ACTIVO' | 'REVOCADO';
+}
+
+export interface OrganizationRecord {
+  id: string;
+  owner_uid: string;
+  codigo_olla_comun: string;
+  nombre: string;
+  distrito: string;
+  direccion: string;
+  ubigeo: string;
+  beneficiarios_padron: number;
+  lat: number;
+  lng: number;
+  declaracion_representante: boolean;
+  estado: 'ACTIVO' | 'REVOCADO';
+}
+
+export interface ManualPublicationInput {
+  producto: string;
+  categoria: FoodCategory;
+  categoria_label: string;
+  modalidad: PublicationMode;
+  unidad: string;
+  cantidad_total: number;
+  peso_unitario_g: number;
+  precio_original: number;
+  precio_recuperativo: number;
+  recogida_desde: string;
+  recogida_hasta: string;
+  foto_url: string;
+  declaracion_conservacion: boolean;
+}
+
+const DEFAULT_IMAGES_BY_CATEGORY: Record<FoodCategory, string> = {
+  panaderia: IMAGES.panFrances,
+  frutas: IMAGES.canastaFrutas,
+  comidas: IMAGES.menuCriollo,
+  lacteos: IMAGES.quesoYogurt,
+};
+
+function clampStr(value: string, max: number, fallback = ''): string {
+  const clean = value.trim();
+  if (!clean) return fallback;
+  return clean.slice(0, max);
+}
+
+function getDistrictCoords(district: string): { lat: number; lng: number; ubigeo: string } {
+  const match = LIMA_DISTRICTS.find(
+    (d) => d.name.toLowerCase() === district.trim().toLowerCase()
+  );
+  return match
+    ? { lat: match.lat, lng: match.lng, ubigeo: match.ubigeo }
+    : { lat: -12.1118, lng: -77.0125, ubigeo: '150141' };
+}
+
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Number((R * c).toFixed(1));
+}
+
+function formatFirestoreDate(val: unknown): string {
+  if (val instanceof Timestamp) {
+    const d = val.toDate();
+    return d.toLocaleDateString('es-PE', { day: '2-digit', month: 'short' }) +
+      ' · ' +
+      d.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return 'Reciente';
+}
+
+function generatePickupCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `YAP-${suffix}`;
+}
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase());
+}
+
+export async function signInWithGoogle() {
+  return signInWithPopup(auth, googleProvider);
+}
+
+export async function signOutUser() {
+  return signOut(auth);
+}
+
+export async function loadUserProfileBundle(uid: string): Promise<{
+  profile: UserProfile | null;
+  business: BusinessRecord | null;
+  organization: OrganizationRecord | null;
+  isAdmin: boolean;
+}> {
+  let userSnap;
+  try {
+    userSnap = await getDoc(doc(db, 'users', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+
+  let isAdminFlag = isBootstrappedAdminEmail(auth.currentUser?.email);
+  if (!isAdminFlag) {
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', uid));
+      isAdminFlag = adminSnap.exists();
+    } catch {
+      isAdminFlag = false;
+    }
+  }
+
+  if (!userSnap.exists()) {
+    return { profile: null, business: null, organization: null, isAdmin: isAdminFlag };
+  }
+
+  const u = userSnap.data();
+  let business: BusinessRecord | null = null;
+  let organization: OrganizationRecord | null = null;
+
+  try {
+    const bizSnap = await getDoc(doc(db, 'businesses', uid));
+    if (bizSnap.exists()) {
+      const b = bizSnap.data();
+      business = {
+        id: bizSnap.id,
+        owner_uid: String(b.owner_uid),
+        nombre: String(b.nombre),
+        rubro: String(b.rubro),
+        distrito: String(b.distrito),
+        direccion: String(b.direccion),
+        lat: Number(b.lat),
+        lng: Number(b.lng),
+        ubicacion_confirmada: Boolean(b.ubicacion_confirmada),
+        estado: b.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `businesses/${uid}`);
+  }
+
+  try {
+    const orgSnap = await getDoc(doc(db, 'organizations', uid));
+    if (orgSnap.exists()) {
+      const o = orgSnap.data();
+      organization = {
+        id: orgSnap.id,
+        owner_uid: String(o.owner_uid),
+        codigo_olla_comun: String(o.codigo_olla_comun),
+        nombre: String(o.nombre),
+        distrito: String(o.distrito),
+        direccion: String(o.direccion),
+        ubigeo: String(o.ubigeo),
+        beneficiarios_padron: Number(o.beneficiarios_padron),
+        lat: Number(o.lat),
+        lng: Number(o.lng),
+        declaracion_representante: Boolean(o.declaracion_representante),
+        estado: o.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `organizations/${uid}`);
+  }
+
+  const profile: UserProfile = {
+    uid: String(u.uid),
+    nombre: String(u.nombre),
+    email: String(u.email),
+    rol: u.rol as UserRole,
+    distrito: String(u.distrito),
+    estado: u.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+    comercioNombre: business?.nombre,
+    comercioRuc: business?.rubro,
+    comercioDireccion: business?.direccion,
+    ollaCodigo: organization?.codigo_olla_comun,
+    ollaNombre: organization?.nombre,
+    ollaBeneficiarios: organization?.beneficiarios_padron,
+  };
+
+  return { profile, business, organization, isAdmin: isAdminFlag };
+}
+
+export interface RegisterProfileInput {
+  uid: string;
+  nombre: string;
+  email: string;
+  rol: 'ciudadano' | 'comercio' | 'organizacion';
+  distrito: string;
+  comercioNombre?: string;
+  comercioRubro?: string;
+  comercioDireccion?: string;
+  ollaCodigo?: string;
+  ollaNombre?: string;
+  ollaDireccion?: string;
+  ollaUbigeo?: string;
+  ollaBeneficiarios?: number;
+}
+
+export async function registerUserProfileInFirestore(input: RegisterProfileInput): Promise<void> {
+  const coords = getDistrictCoords(input.distrito);
+  const batch = writeBatch(db);
+
+  const userRef = doc(db, 'users', input.uid);
+  batch.set(userRef, {
+    uid: input.uid,
+    nombre: clampStr(input.nombre, 120, 'Usuario Yapamas'),
+    email: clampStr(input.email, 160, 'usuario@yapamas.pe'),
+    rol: input.rol,
+    distrito: clampStr(input.distrito, 80, 'Surquillo'),
+    estado: 'ACTIVO',
+    creado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  });
+
+  if (input.rol === 'comercio') {
+    const bizRef = doc(db, 'businesses', input.uid);
+    batch.set(bizRef, {
+      owner_uid: input.uid,
+      nombre: clampStr(input.comercioNombre || 'Mi Comercio Local', 120, 'Mi Comercio Local'),
+      rubro: clampStr(input.comercioRubro || 'Panadería', 80, 'Panadería'),
+      distrito: clampStr(input.distrito, 80, 'Surquillo'),
+      direccion: clampStr(
+        input.comercioDireccion || `Av. Principal 120, ${input.distrito}`,
+        200,
+        'Surquillo'
+      ),
+      lat: coords.lat,
+      lng: coords.lng,
+      ubicacion_confirmada: true,
+      estado: 'ACTIVO',
+      creado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+  }
+
+  if (input.rol === 'organizacion') {
+    const orgRef = doc(db, 'organizations', input.uid);
+    batch.set(orgRef, {
+      owner_uid: input.uid,
+      codigo_olla_comun: clampStr(input.ollaCodigo || 'OC-150141-042', 40, 'OC-150141-042').replace(
+        /[^a-zA-Z0-9_-]/g,
+        ''
+      ),
+      nombre: clampStr(input.ollaNombre || 'Olla Común Santa Rosa', 120, 'Olla Común'),
+      distrito: clampStr(input.distrito, 80, 'Surquillo'),
+      direccion: clampStr(
+        input.ollaDireccion || `AA.HH. Villa Victoria, ${input.distrito}`,
+        200,
+        input.distrito
+      ),
+      ubigeo: (input.ollaUbigeo || coords.ubigeo).padEnd(6, '0').slice(0, 6),
+      beneficiarios_padron: Math.max(1, Math.min(5000, Number(input.ollaBeneficiarios || 85))),
+      lat: coords.lat,
+      lng: coords.lng,
+      declaracion_representante: true,
+      fecha_declaracion: serverTimestamp(),
+      estado: 'ACTIVO',
+      actualizado_en: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${input.uid}`);
+  }
+}
+
+export async function switchAdminActiveRole(
+  uid: string,
+  nextRole: UserRole,
+  currentProfile: UserProfile
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      rol: nextRole,
+      actualizado_en: serverTimestamp(),
+    });
+
+    if (nextRole === 'comercio') {
+      const bizRef = doc(db, 'businesses', uid);
+      const bizSnap = await getDoc(bizRef);
+      if (!bizSnap.exists()) {
+        const coords = getDistrictCoords(currentProfile.distrito || 'Surquillo');
+        await setDoc(bizRef, {
+          owner_uid: uid,
+          nombre: 'Panadería El Trigal',
+          rubro: 'Panadería',
+          distrito: currentProfile.distrito || 'Surquillo',
+          direccion: 'Jr. Dante 420, Surquillo',
+          lat: coords.lat,
+          lng: coords.lng,
+          ubicacion_confirmada: true,
+          estado: 'ACTIVO',
+          creado_en: serverTimestamp(),
+          actualizado_en: serverTimestamp(),
+        });
+      }
+    }
+
+    if (nextRole === 'organizacion') {
+      const orgRef = doc(db, 'organizations', uid);
+      const orgSnap = await getDoc(orgRef);
+      if (!orgSnap.exists()) {
+        const coords = getDistrictCoords(currentProfile.distrito || 'Surquillo');
+        await setDoc(orgRef, {
+          owner_uid: uid,
+          codigo_olla_comun: 'OC-150141-042',
+          nombre: 'Olla Común Santa Rosa',
+          distrito: currentProfile.distrito || 'Surquillo',
+          direccion: 'AA.HH. Villa Victoria Mz. C Lt. 12, Surquillo',
+          ubigeo: coords.ubigeo,
+          beneficiarios_padron: 85,
+          lat: coords.lat,
+          lng: coords.lng,
+          declaracion_representante: true,
+          fecha_declaracion: serverTimestamp(),
+          estado: 'ACTIVO',
+          actualizado_en: serverTimestamp(),
+        });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function uploadPublicationPhoto(
+  uid: string,
+  file: File,
+  fallbackCategory: FoodCategory
+): Promise<{ url: string; uploadedToStorage: boolean }> {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
+  const storageRef = ref(storage, `publications/${uid}/${Date.now()}_${safeName}`);
+  try {
+    await uploadBytes(storageRef, file, { contentType: file.type || 'image/jpeg' });
+    const url = await getDownloadURL(storageRef);
+    return { url, uploadedToStorage: true };
+  } catch (err) {
+    console.warn('Storage upload fallback triggered:', err);
+    return {
+      url: DEFAULT_IMAGES_BY_CATEGORY[fallbackCategory],
+      uploadedToStorage: false,
+    };
+  }
+}
+
+export function mapPublicationDocToSurplusItem(
+  docId: string,
+  data: Record<string, unknown>,
+  refDistrict = 'Surquillo'
+): SurplusItem {
+  const refCoords = getDistrictCoords(refDistrict);
+  const lat = Number(data.lat ?? -12.1118);
+  const lng = Number(data.lng ?? -77.0125);
+  const totalQty = Number(data.cantidad_total ?? 1);
+  const reservedQty = Number(data.cantidad_reservada ?? 0);
+  const deliveredQty = Number(data.cantidad_entregada ?? 0);
+  const availableQty = Math.max(0, totalQty - reservedQty - deliveredQty);
+  const orig = Number(data.precio_original ?? 0);
+  const rec = Number(data.precio_recuperativo ?? 0);
+  const mode = (data.modalidad === 'DONACION' ? 'DONACION' : 'VENTA') as PublicationMode;
+  const discount =
+    mode === 'DONACION'
+      ? 100
+      : orig > 0
+      ? Math.max(0, Math.min(100, Math.round(((orig - rec) / orig) * 100)))
+      : 0;
+  const weightG = Number(data.peso_unitario_g ?? 500);
+  const distanceKm = haversineKm(refCoords.lat, refCoords.lng, lat, lng);
+  const category = (
+    ['panaderia', 'frutas', 'comidas', 'lacteos'].includes(String(data.categoria))
+      ? data.categoria
+      : 'panaderia'
+  ) as FoodCategory;
+
+  const from = String(data.recogida_desde || '18:00');
+  const to = String(data.recogida_hasta || '20:00');
+  const unit = String(data.unidad || 'unidades');
+  const producto = String(data.producto || 'Excedente');
+
+  return {
+    id: docId,
+    businessId: String(data.business_id || ''),
+    businessName: String(data.business_name || 'Comercio local'),
+    district: String(data.district || 'Surquillo'),
+    address: String(data.address || 'Lima Metropolitana'),
+    distanceKm: Math.max(0.2, distanceKm),
+    lat,
+    lng,
+    title: producto,
+    category,
+    categoryLabel: String(data.categoria_label || 'Alimentos'),
+    mode,
+    unit,
+    totalQty,
+    availableQty,
+    unitWeightG: weightG,
+    originalPrice: orig,
+    recuperativePrice: rec,
+    discountPercent: discount,
+    pickupWindow: `${from}–${to}`,
+    imageUrl: String(data.foto_url || DEFAULT_IMAGES_BY_CATEGORY[category]),
+    imageAlt: producto,
+    status: (data.estado as SurplusItem['status']) || 'AVAILABLE',
+    priorityLabel:
+      mode === 'DONACION' ? `${distanceKm <= 1.2 ? 'Cercano' : data.district} · ${Math.max(0.2, distanceKm)} km` : undefined,
+    estimatedRations:
+      mode === 'DONACION' ? Math.max(1, Math.round((totalQty * weightG) / 300)) : undefined,
+    rationAssumption:
+      mode === 'DONACION'
+        ? 'Estimación referencial: ~300 g por ración alimentaria.'
+        : undefined,
+    aiExplanation:
+      mode === 'DONACION'
+        ? `Disponible en ${String(data.district || 'Lima')} (${Math.max(0.2, distanceKm)} km) para recogida directa en tienda.`
+        : undefined,
+  };
+}
+
+export function mapReservationDoc(docId: string, data: Record<string, unknown>): Reservation {
+  return {
+    id: docId,
+    itemId: String(data.publication_id || ''),
+    itemTitle: String(data.item_title || ''),
+    businessName: String(data.business_name || ''),
+    address: String(data.address || ''),
+    district: String(data.district || ''),
+    pickupWindow: String(data.pickup_window || ''),
+    requesterName: String(data.solicitante_nombre || 'Usuario'),
+    requesterType: data.tipo === 'ORGANIZACION' ? 'ORGANIZACION' : 'CIUDADANO',
+    quantity: Number(data.cantidad ?? 1),
+    unitLabel: String(data.unidad || 'u.'),
+    totalPrice: Number(data.precio_total ?? 0),
+    mode: data.modalidad === 'DONACION' ? 'DONACION' : 'VENTA',
+    pickupCode: String(data.codigo_recogida || 'YAP-0000'),
+    status:
+      data.estado === 'PICKED_UP'
+        ? 'PICKED_UP'
+        : data.estado === 'CANCELLED'
+        ? 'CANCELLED'
+        : 'CONFIRMED',
+    createdAt: formatFirestoreDate(data.creado_en),
+  };
+}
+
+export async function createManualPublicationInFirestore(
+  ownerUid: string,
+  business: BusinessRecord,
+  input: ManualPublicationInput
+): Promise<string> {
+  const pubRef = doc(collection(db, 'publications'));
+  const orig = Math.max(0, Math.min(5000, Number(input.precio_original || 0)));
+  const rec =
+    input.modalidad === 'DONACION'
+      ? 0
+      : Math.max(0, Math.min(orig, Number(input.precio_recuperativo || 0)));
+
+  const payload = {
+    business_id: business.id,
+    owner_uid: ownerUid,
+    business_name: clampStr(business.nombre, 120, 'Comercio'),
+    district: clampStr(business.distrito, 80, 'Surquillo'),
+    address: clampStr(business.direccion, 200, 'Lima'),
+    lat: business.lat,
+    lng: business.lng,
+    producto: clampStr(input.producto, 140, 'Excedente del día'),
+    categoria: input.categoria,
+    categoria_label: clampStr(input.categoria_label, 60, 'Alimentos'),
+    modalidad: input.modalidad,
+    unidad: clampStr(input.unidad, 30, 'unidades'),
+    cantidad_total: Math.max(1, Math.min(5000, Math.floor(Number(input.cantidad_total || 1)))),
+    cantidad_reservada: 0,
+    cantidad_entregada: 0,
+    peso_unitario_g: Math.max(10, Math.min(50000, Math.floor(Number(input.peso_unitario_g || 500)))),
+    precio_original: orig,
+    precio_recuperativo: rec,
+    recogida_desde: clampStr(input.recogida_desde, 10, '18:00'),
+    recogida_hasta: clampStr(input.recogida_hasta, 10, '20:30'),
+    foto_url: clampStr(
+      input.foto_url || DEFAULT_IMAGES_BY_CATEGORY[input.categoria],
+      1000,
+      DEFAULT_IMAGES_BY_CATEGORY[input.categoria]
+    ),
+    declaracion_conservacion: true,
+    estado: 'AVAILABLE',
+    creado_en: serverTimestamp(),
+    actualizado_en: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(pubRef, payload);
+    return pubRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `publications/${pubRef.id}`);
+  }
+}
+
+export async function seedSamplePublicationsInFirestore(
+  ownerUid: string,
+  business: BusinessRecord
+): Promise<number> {
+  const samples: ManualPublicationInput[] = [
+    {
+      producto: 'Pack Pan Francés (12 u.)',
+      categoria: 'panaderia',
+      categoria_label: 'Panadería',
+      modalidad: 'VENTA',
+      unidad: 'packs',
+      cantidad_total: 6,
+      peso_unitario_g: 540,
+      precio_original: 15.0,
+      precio_recuperativo: 7.5,
+      recogida_desde: '19:00',
+      recogida_hasta: '21:00',
+      foto_url: IMAGES.panFrances,
+      declaracion_conservacion: true,
+    },
+    {
+      producto: 'Canasta Frutas de Estación (2 kg)',
+      categoria: 'frutas',
+      categoria_label: 'Frutas y Verduras',
+      modalidad: 'VENTA',
+      unidad: 'canastas',
+      cantidad_total: 4,
+      peso_unitario_g: 2000,
+      precio_original: 18.0,
+      precio_recuperativo: 9.0,
+      recogida_desde: '18:30',
+      recogida_hasta: '20:30',
+      foto_url: IMAGES.canastaFrutas,
+      declaracion_conservacion: true,
+    },
+    {
+      producto: 'Menú Criollo: Arroz c/ Pollo',
+      categoria: 'comidas',
+      categoria_label: 'Comida Preparada',
+      modalidad: 'VENTA',
+      unidad: 'porciones',
+      cantidad_total: 3,
+      peso_unitario_g: 480,
+      precio_original: 22.0,
+      precio_recuperativo: 10.0,
+      recogida_desde: '16:00',
+      recogida_hasta: '18:00',
+      foto_url: IMAGES.menuCriollo,
+      declaracion_conservacion: true,
+    },
+    {
+      producto: 'Empanadas Mixtas (6 u.)',
+      categoria: 'panaderia',
+      categoria_label: 'Panadería',
+      modalidad: 'VENTA',
+      unidad: 'cajas',
+      cantidad_total: 5,
+      peso_unitario_g: 720,
+      precio_original: 24.0,
+      precio_recuperativo: 12.0,
+      recogida_desde: '19:30',
+      recogida_hasta: '21:00',
+      foto_url: IMAGES.empanadasArtesanales,
+      declaracion_conservacion: true,
+    },
+    {
+      producto: 'Pan francés del día (12 kg)',
+      categoria: 'panaderia',
+      categoria_label: 'Panadería',
+      modalidad: 'DONACION',
+      unidad: 'kg',
+      cantidad_total: 12,
+      peso_unitario_g: 1000,
+      precio_original: 60.0,
+      precio_recuperativo: 0,
+      recogida_desde: '19:00',
+      recogida_hasta: '21:00',
+      foto_url: IMAGES.panExcedente,
+      declaracion_conservacion: true,
+    },
+    {
+      producto: 'Frutas y verduras surtidas (15 kg)',
+      categoria: 'frutas',
+      categoria_label: 'Frutas y Verduras',
+      modalidad: 'DONACION',
+      unidad: 'kg',
+      cantidad_total: 15,
+      peso_unitario_g: 1000,
+      precio_original: 72.0,
+      precio_recuperativo: 0,
+      recogida_desde: '18:30',
+      recogida_hasta: '20:30',
+      foto_url: IMAGES.canastaFrutas,
+      declaracion_conservacion: true,
+    },
+  ];
+
+  const batch = writeBatch(db);
+  for (const s of samples) {
+    const refDoc = doc(collection(db, 'publications'));
+    batch.set(refDoc, {
+      business_id: business.id,
+      owner_uid: ownerUid,
+      business_name: clampStr(business.nombre, 120, 'Panadería El Trigal'),
+      district: clampStr(business.distrito, 80, 'Surquillo'),
+      address: clampStr(business.direccion, 200, 'Jr. Dante 420, Surquillo'),
+      lat: business.lat,
+      lng: business.lng,
+      producto: s.producto,
+      categoria: s.categoria,
+      categoria_label: s.categoria_label,
+      modalidad: s.modalidad,
+      unidad: s.unidad,
+      cantidad_total: s.cantidad_total,
+      cantidad_reservada: 0,
+      cantidad_entregada: 0,
+      peso_unitario_g: s.peso_unitario_g,
+      precio_original: s.precio_original,
+      precio_recuperativo: s.precio_recuperativo,
+      recogida_desde: s.recogida_desde,
+      recogida_hasta: s.recogida_hasta,
+      foto_url: s.foto_url,
+      declaracion_conservacion: true,
+      estado: 'AVAILABLE',
+      creado_en: serverTimestamp(),
+      actualizado_en: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+    return samples.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'publications');
+  }
+}
+
+export async function reservePublicationTransaction(
+  publicationId: string,
+  requestedQty: number,
+  user: UserProfile
+): Promise<Reservation> {
+  const pubRef = doc(db, 'publications', publicationId);
+  const resId = `${publicationId}_${user.uid}`;
+  const resRef = doc(db, 'reservations', resId);
+  const pickupCode = generatePickupCode();
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const pubSnap = await tx.get(pubRef);
+      if (!pubSnap.exists()) {
+        throw new Error('La publicación ya no existe.');
+      }
+
+      const existingRes = await tx.get(resRef);
+      if (existingRes.exists()) {
+        throw new Error('Ya registraste una reserva para esta publicación (no se permiten duplicados).');
+      }
+
+      const p = pubSnap.data();
+      if (p.estado !== 'AVAILABLE') {
+        throw new Error('Esta publicación ya no está disponible para reservar.');
+      }
+
+      const total = Number(p.cantidad_total);
+      const reserved = Number(p.cantidad_reservada);
+      const delivered = Number(p.cantidad_entregada);
+      const available = total - reserved - delivered;
+      const qty = Math.max(1, Math.floor(requestedQty));
+
+      if (qty > available) {
+        throw new Error(`Stock insuficiente: solo quedan ${available} disponibles.`);
+      }
+
+      const newReserved = reserved + qty;
+      const remainingAfter = total - newReserved - delivered;
+      const nextStatus = remainingAfter === 0 ? 'RESERVED' : 'AVAILABLE';
+
+      const modalidad: PublicationMode = p.modalidad === 'DONACION' ? 'DONACION' : 'VENTA';
+      const origPrice = Number(p.precio_original);
+      const recPrice = modalidad === 'DONACION' ? 0 : Number(p.precio_recuperativo);
+      const totalPrice = modalidad === 'DONACION' ? 0 : Number((recPrice * qty).toFixed(2));
+      const pickupWindow = `${String(p.recogida_desde)}–${String(p.recogida_hasta)}`;
+      const requesterName =
+        user.rol === 'organizacion'
+          ? clampStr(user.ollaNombre || user.nombre, 120, 'Olla Común')
+          : clampStr(user.nombre, 120, 'Ciudadano');
+      const requesterType: 'CIUDADANO' | 'ORGANIZACION' =
+        user.rol === 'organizacion' ? 'ORGANIZACION' : 'CIUDADANO';
+
+      tx.set(resRef, {
+        publication_id: publicationId,
+        owner_uid: String(p.owner_uid),
+        solicitante_uid: user.uid,
+        solicitante_nombre: requesterName,
+        tipo: requesterType,
+        business_name: clampStr(String(p.business_name), 120, 'Comercio'),
+        address: clampStr(String(p.address), 200, 'Lima'),
+        district: clampStr(String(p.district), 80, 'Surquillo'),
+        item_title: clampStr(String(p.producto), 160, 'Alimento'),
+        pickup_window: clampStr(pickupWindow, 40, 'Hoy'),
+        cantidad: qty,
+        unidad: clampStr(String(p.unidad), 30, 'unidades'),
+        precio_total: totalPrice,
+        precio_original: origPrice,
+        precio_recuperativo: recPrice,
+        peso_unitario_g: Number(p.peso_unitario_g || 500),
+        modalidad,
+        codigo_recogida: pickupCode,
+        estado: 'CONFIRMED',
+        creado_en: serverTimestamp(),
+        actualizado_en: serverTimestamp(),
+      });
+
+      tx.update(pubRef, {
+        cantidad_reservada: newReserved,
+        estado: nextStatus,
+        actualizado_en: serverTimestamp(),
+      });
+
+      return {
+        id: resId,
+        itemId: publicationId,
+        itemTitle: String(p.producto),
+        businessName: String(p.business_name),
+        address: String(p.address),
+        district: String(p.district),
+        pickupWindow,
+        requesterName,
+        requesterType,
+        quantity: qty,
+        unitLabel: String(p.unidad),
+        totalPrice,
+        mode: modalidad,
+        pickupCode,
+        status: 'CONFIRMED',
+        createdAt: 'Hoy · Ahora',
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(error, OperationType.WRITE, `reservations/${resId}`);
+    }
+    throw error;
+  }
+}
+
+export async function cancelReservationTransaction(reservationId: string): Promise<void> {
+  const resRef = doc(db, 'reservations', reservationId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const resSnap = await tx.get(resRef);
+      if (!resSnap.exists()) throw new Error('Reserva no encontrada.');
+      const r = resSnap.data();
+      if (r.estado !== 'CONFIRMED') throw new Error('Solo se pueden cancelar reservas activas.');
+
+      const pubRef = doc(db, 'publications', String(r.publication_id));
+      const pubSnap = await tx.get(pubRef);
+      if (!pubSnap.exists()) throw new Error('Publicación asociada no encontrada.');
+      const p = pubSnap.data();
+
+      const qty = Number(r.cantidad);
+      const newReserved = Math.max(0, Number(p.cantidad_reservada) - qty);
+
+      tx.update(resRef, {
+        estado: 'CANCELLED',
+        actualizado_en: serverTimestamp(),
+      });
+
+      tx.update(pubRef, {
+        cantidad_reservada: newReserved,
+        estado: 'AVAILABLE',
+        actualizado_en: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(error, OperationType.UPDATE, `reservations/${reservationId}`);
+    }
+    throw error;
+  }
+}
+
+export async function confirmPickupTransaction(
+  reservationId: string,
+  expectedCode?: string
+): Promise<{ pickupCode: string; itemTitle: string }> {
+  const resRef = doc(db, 'reservations', reservationId);
+  const impactRef = doc(db, 'impact_events', reservationId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const resSnap = await tx.get(resRef);
+      if (!resSnap.exists()) throw new Error('Reserva no encontrada.');
+      const r = resSnap.data();
+      if (r.estado !== 'CONFIRMED') throw new Error('Esta reserva ya fue procesada.');
+
+      if (expectedCode) {
+        const cleanInput = expectedCode.trim().toUpperCase();
+        const actualCode = String(r.codigo_recogida).toUpperCase();
+        if (cleanInput !== actualCode) {
+          throw new Error('El código de recogida no coincide con esta reserva.');
+        }
+      }
+
+      const pubRef = doc(db, 'publications', String(r.publication_id));
+      const pubSnap = await tx.get(pubRef);
+      if (!pubSnap.exists()) throw new Error('Publicación asociada no encontrada.');
+      const p = pubSnap.data();
+
+      const qty = Number(r.cantidad);
+      const total = Number(p.cantidad_total);
+      const newReserved = Math.max(0, Number(p.cantidad_reservada) - qty);
+      const newDelivered = Number(p.cantidad_entregada) + qty;
+      const remainingAvail = total - newReserved - newDelivered;
+
+      const nextPubStatus =
+        newDelivered >= total ? 'COMPLETED' : remainingAvail === 0 ? 'RESERVED' : 'AVAILABLE';
+
+      const weightKg = Number(((qty * Number(r.peso_unitario_g || 500)) / 1000).toFixed(2));
+      const savings =
+        r.modalidad === 'VENTA'
+          ? Number(
+              (
+                Math.max(0, Number(r.precio_original) - Number(r.precio_recuperativo)) * qty
+              ).toFixed(2)
+            )
+          : 0;
+      const estRations =
+        r.modalidad === 'DONACION' ? Math.max(1, Math.round((weightKg * 1000) / 300)) : 0;
+
+      tx.update(resRef, {
+        estado: 'PICKED_UP',
+        actualizado_en: serverTimestamp(),
+      });
+
+      tx.update(pubRef, {
+        cantidad_reservada: newReserved,
+        cantidad_entregada: newDelivered,
+        estado: nextPubStatus,
+        actualizado_en: serverTimestamp(),
+      });
+
+      tx.set(impactRef, {
+        reservation_id: reservationId,
+        publication_id: String(r.publication_id),
+        owner_uid: String(r.owner_uid),
+        solicitante_uid: String(r.solicitante_uid),
+        kg: weightKg,
+        ahorro: savings,
+        raciones_estimadas: estRations,
+        tipo: r.modalidad === 'DONACION' ? 'DONACION' : 'VENTA',
+        distrito: clampStr(String(r.district || 'Surquillo'), 80, 'Surquillo'),
+        fecha: serverTimestamp(),
+      });
+
+      return {
+        pickupCode: String(r.codigo_recogida),
+        itemTitle: String(r.item_title),
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(error, OperationType.WRITE, `reservations/${reservationId}`);
+    }
+    throw error;
+  }
+}
+
+export async function loadImpactSummary(): Promise<{
+  metrics: ImpactMetrics;
+  byDistrict: Array<{ district: string; kg: number; ratio: number }>;
+}> {
+  try {
+    const [eventsSnap, bizSnap] = await Promise.all([
+      getDocs(query(collection(db, 'impact_events'), where('tipo', 'in', ['VENTA', 'DONACION']), limit(200))),
+      getDocs(query(collection(db, 'businesses'), where('estado', '==', 'ACTIVO'), limit(100))),
+    ]);
+
+    let kgRescued = 0;
+    let citizenSavingsSoles = 0;
+    let donationsDelivered = 0;
+    let estimatedRations = 0;
+    const districtMap = new Map<string, number>();
+
+    eventsSnap.forEach((d) => {
+      const e = d.data();
+      const kg = Number(e.kg || 0);
+      kgRescued += kg;
+      citizenSavingsSoles += Number(e.ahorro || 0);
+      if (e.tipo === 'DONACION') {
+        donationsDelivered += 1;
+        estimatedRations += Number(e.raciones_estimadas || 0);
+      }
+      const dist = String(e.distrito || 'Surquillo');
+      districtMap.set(dist, (districtMap.get(dist) || 0) + kg);
+    });
+
+    const maxKg = Math.max(1, ...Array.from(districtMap.values()));
+    const byDistrict = Array.from(districtMap.entries())
+      .map(([district, kg]) => ({
+        district,
+        kg: Number(kg.toFixed(1)),
+        ratio: Math.max(10, Math.round((kg / maxKg) * 100)),
+      }))
+      .sort((a, b) => b.kg - a.kg);
+
+    return {
+      metrics: {
+        kgRescued: Number(kgRescued.toFixed(1)),
+        citizenSavingsSoles: Number(citizenSavingsSoles.toFixed(2)),
+        donationsDelivered,
+        potentialBeneficiaries: donationsDelivered > 0 ? donationsDelivered * 45 : 0,
+        estimatedRations,
+        participatingBusinesses: bizSnap.size,
+      },
+      byDistrict,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'impact_events');
+  }
+}
+
+export async function loadAdminManagedEntities(): Promise<ManagedEntity[]> {
+  try {
+    const [bizSnap, orgSnap] = await Promise.all([
+      getDocs(query(collection(db, 'businesses'), where('estado', 'in', ['ACTIVO', 'REVOCADO']), limit(50))),
+      getDocs(query(collection(db, 'organizations'), where('estado', 'in', ['ACTIVO', 'REVOCADO']), limit(50))),
+    ]);
+
+    const list: ManagedEntity[] = [];
+    bizSnap.forEach((d) => {
+      const b = d.data();
+      list.push({
+        id: `businesses:${d.id}`,
+        name: String(b.nombre),
+        type: 'COMERCIO',
+        district: String(b.distrito),
+        codeOrRuc: String(b.rubro),
+        status: b.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+        detail: String(b.direccion),
+      });
+    });
+    orgSnap.forEach((d) => {
+      const o = d.data();
+      list.push({
+        id: `organizations:${d.id}`,
+        name: String(o.nombre),
+        type: 'ORGANIZACION',
+        district: String(o.distrito),
+        codeOrRuc: String(o.codigo_olla_comun),
+        status: o.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+        detail: `${Number(o.beneficiarios_padron || 0)} beneficiarios · Validada con el padrón`,
+      });
+    });
+
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'businesses');
+  }
+}
+
+export async function toggleManagedEntityStatusInFirestore(
+  compositeId: string,
+  nextStatus: 'ACTIVO' | 'REVOCADO'
+): Promise<void> {
+  const [colName, docId] = compositeId.split(':');
+  if (!colName || !docId || (colName !== 'businesses' && colName !== 'organizations')) return;
+  try {
+    await updateDoc(doc(db, colName, docId), {
+      estado: nextStatus,
+      actualizado_en: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${colName}/${docId}`);
+  }
+}

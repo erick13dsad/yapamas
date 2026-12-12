@@ -1,0 +1,156 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #006666;
+  --color-on-primary: #FFFFFF;
+  --color-primary-container: #A2F0EF;
+  --color-on-primary-container: #002020;
+  --color-secondary: #F1F2F5;
+  --color-on-secondary: #1E2938;
+  --color-surface: #E7E5E4;
+  --color-on-surface: #1E2938;
+  --color-surface-variant: #DCD9D7;
+  --color-on-surface-variant: #474746;
+  --color-outline: #ACABAA;
+  --color-outline-variant: #C8C6C5;
+  --color-success: #00A63D;
+  --color-on-success: #1E2938;
+  --color-warning: #FE9900;
+  --color-on-warning: #1E2938;
+  --color-danger: #FF2157;
+  --color-on-danger: #FFFFFF;
+  --color-info: #096969;
+  --color-on-info: #FFFFFF;
+  --color-shadow-light: #FFFFFF;
+  --color-shadow-dark: #C4C1BF;
+
+  --radius-sm: 8px;
+  --radius-DEFAULT: 12px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-full: 9999px;
+
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 16px;
+  --spacing-gutter-lg: 20px;
+  --spacing-gutter-xl: 24px;
+  --spacing-section: 32px;
+  --spacing-page-margin: 24px;
+
+  --font-display: "Wix Madefor Display", sans-serif;
+  --font-headline: "Wix Madefor Display", sans-serif;
+  --font-title: "Instrument Sans", sans-serif;
+  --font-body: "Instrument Sans", sans-serif;
+  --font-label: "Instrument Sans", sans-serif;
+  --font-code: "Red Hat Mono", monospace;
+
+  --text-display-lg: 40px;
+  --text-display-lg--line-height: 48px;
+  --text-display-lg--letter-spacing: -0.5px;
+
+  --text-display-lg-mobile: 28px;
+  --text-display-lg-mobile--line-height: 34px;
+  --text-display-lg-mobile--letter-spacing: -0.25px;
+
+  --text-headline-lg: 32px;
+  --text-headline-lg--line-height: 40px;
+  --text-headline-lg--letter-spacing: -0.25px;
+
+  --text-headline-md: 24px;
+  --text-headline-md--line-height: 30px;
+  --text-headline-md--letter-spacing: -0.2px;
+
+  --text-title-lg: 18px;
+  --text-title-lg--line-height: 24px;
+
+  --text-title-md: 15px;
+  --text-title-md--line-height: 20px;
+
+  --text-body-lg: 15px;
+  --text-body-lg--line-height: 22px;
+
+  --text-body-md: 13px;
+  --text-body-md--line-height: 20px;
+
+  --text-label-lg: 13px;
+  --text-label-lg--line-height: 18px;
+  --text-label-lg--letter-spacing: 0.1px;
+
+  --text-label-sm: 12px;
+  --text-label-sm--line-height: 16px;
+  --text-label-sm--letter-spacing: 0.2px;
+
+  --text-code-md: 13px;
+  --text-code-md--line-height: 18px;
+  --text-code-md--letter-spacing: 0.3px;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-surface);
+    color: var(--color-on-surface);
+    font-family: var(--font-body);
+  }
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 24;
+}
+
+.neu-raised {
+  box-shadow: -6px -6px 12px rgba(255, 255, 255, 0.85), 6px 6px 12px rgba(178, 173, 169, 0.55);
+}
+
+.neu-raised-sm {
+  box-shadow: -4px -4px 8px rgba(255, 255, 255, 0.85), 4px 4px 8px rgba(178, 173, 169, 0.5);
+}
+
+.neu-inset {
+  box-shadow: inset 4px 4px 8px rgba(178, 173, 169, 0.55), inset -4px -4px 8px rgba(255, 255, 255, 0.85);
+}
+
+.neu-primary {
+  box-shadow: -4px -4px 10px rgba(255, 255, 255, 0.75), 4px 4px 10px rgba(0, 50, 50, 0.35);
+}
+
+.neu-primary:active:not(:disabled) {
+  box-shadow: inset 3px 3px 6px rgba(0, 40, 40, 0.5), inset -2px -2px 5px rgba(255, 255, 255, 0.2);
+}
+
+.neu-raised:active:not(:disabled),
+.neu-raised-sm:active:not(:disabled) {
+  box-shadow: inset 3px 3px 6px rgba(178, 173, 169, 0.6), inset -3px -3px 6px rgba(255, 255, 255, 0.85);
+}
+
+@media (max-width: 767px) {
+  .neu-raised {
+    box-shadow: -5px -5px 10px rgba(255, 255, 255, 0.85), 5px 5px 10px rgba(178, 173, 169, 0.55);
+  }
+  .neu-raised-sm {
+    box-shadow: -3px -3px 6px rgba(255, 255, 255, 0.85), 3px 3px 6px rgba(178, 173, 169, 0.5);
+  }
+  .neu-inset {
+    box-shadow: inset 3px 3px 6px rgba(178, 173, 169, 0.55), inset -3px -3px 6px rgba(255, 255, 255, 0.85);
+  }
+  .neu-primary {
+    box-shadow: -3px -3px 8px rgba(255, 255, 255, 0.75), 3px 3px 8px rgba(0, 50, 50, 0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

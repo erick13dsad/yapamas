@@ -1,0 +1,507 @@
+<!DOCTYPE html><html lang="es"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yapamas — Panel Comercio (Desktop)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="3faa9d436ec97e6a===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#006666',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#A2F0EF',
+        'on-primary-container': '#002020',
+        'secondary': '#F1F2F5',
+        'on-secondary': '#1E2938',
+        'surface': '#E7E5E4',
+        'on-surface': '#1E2938',
+        'surface-variant': '#DCD9D7',
+        'on-surface-variant': '#474746',
+        'outline': '#ACABAA',
+        'outline-variant': '#C8C6C5',
+        'success': '#00A63D',
+        'on-success': '#1E2938',
+        'warning': '#FE9900',
+        'on-warning': '#1E2938',
+        'danger': '#FF2157',
+        'on-danger': '#1D1D1D',
+        'info': '#096969',
+        'on-info': '#FFFFFF',
+        'shadow-light': '#FFFFFF',
+        'shadow-dark': '#C4C1BF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'code': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'code-md': ['13px', { lineHeight: '18px', letterSpacing: '0.3px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;family=Instrument+Sans:wght@400;600;700&amp;family=Red+Hat+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .neu-raised { box-shadow: -6px -6px 12px rgba(255,255,255,0.85), 6px 6px 12px rgba(178,173,169,0.55); }
+    .neu-raised-sm { box-shadow: -4px -4px 8px rgba(255,255,255,0.85), 4px 4px 8px rgba(178,173,169,0.50); }
+    .neu-inset { box-shadow: inset 4px 4px 8px rgba(178,173,169,0.55), inset -4px -4px 8px rgba(255,255,255,0.85); }
+    .neu-primary { box-shadow: -4px -4px 10px rgba(255,255,255,0.75), 4px 4px 10px rgba(0,50,50,0.35); }
+    .neu-primary:active:not(:disabled) { box-shadow: inset 3px 3px 6px rgba(0,40,40,0.5), inset -2px -2px 5px rgba(255,255,255,0.2); }
+    .neu-raised-sm:active:not(:disabled) { box-shadow: inset 3px 3px 6px rgba(178,173,169,0.6), inset -3px -3px 6px rgba(255,255,255,0.85); }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- Merchant Header -->
+    <header class="sticky top-0 z-30 bg-surface border-b border-outline-variant">
+      <div class="max-w-7xl mx-auto px-page-margin py-gutter-md flex items-center justify-between gap-gutter-lg">
+        <div class="flex items-center gap-gutter-md">
+          <div class="w-11 h-11 rounded bg-primary text-on-primary flex items-center justify-center neu-primary">
+            <span class="material-symbols-outlined text-headline-md" aria-hidden="true">storefront</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Yapamas Comercio</span>
+            <span class="font-body text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Panadería El Trigal · Surquillo</span>
+          </div>
+        </div>
+
+        <nav aria-label="Navegación del comercio" class="flex items-center gap-gutter-sm">
+          <a href="#publicar" aria-current="page" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-primary font-label text-label-lg neu-inset inline-flex items-center gap-gutter-xs focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">add_a_photo</span>
+            <span data-design-text-token="label-lg">Publicar con IA</span>
+          </a>
+          <a href="#reservas" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center gap-gutter-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">qr_code_scanner</span>
+            <span data-design-text-token="label-lg">Entregas (4)</span>
+          </a>
+          <a href="#activas" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center gap-gutter-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">inventory_2</span>
+            <span data-design-text-token="label-lg">Mis ofertas</span>
+          </a>
+        </nav>
+
+        <div class="flex items-center gap-gutter-md">
+          <span class="h-8 inline-flex items-center gap-gutter-xs px-gutter-md rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">verified</span>
+            <span data-design-text-token="label-sm">Comercio verificado</span>
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-section flex flex-col gap-gutter-xl">
+
+      <!-- Top KPI Strip -->
+      <section aria-label="Resumen del comercio" class="grid grid-cols-12 gap-gutter-lg items-stretch">
+        <div class="col-span-5 flex flex-col justify-center gap-gutter-xs">
+          <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" class="font-display text-display-lg text-on-surface text-balance" data-design-text-token="display-lg">
+            Publica excedentes en segundos
+          </h1>
+          <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" class="font-body text-body-lg text-on-surface-variant text-pretty" data-design-text-token="body-lg">
+            Sube una foto y Gemini autocompleta el producto y la cantidad estimada. Confirma los datos y elige venta recuperativa o donación solidaria.
+          </p>
+        </div>
+
+        <div class="col-span-7 grid grid-cols-3 gap-gutter-md items-stretch">
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="h-full p-gutter-md rounded-md bg-surface neu-raised flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">POR ENTREGAR HOY</span>
+            <p class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">4 reservas</p>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">2 ventas · 2 donaciones</span>
+          </article>
+
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="h-full p-gutter-md rounded-md bg-surface neu-raised flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">VALOR RECUPERADO</span>
+            <p class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">S/ 420.00</p>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">En los últimos 30 días</span>
+          </article>
+
+          <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="h-full p-gutter-md rounded-md bg-surface neu-raised flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">ALIMENTOS RESCATADOS</span>
+            <p class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">86 kg</p>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Impacto directo en Lima</span>
+          </article>
+        </div>
+      </section>
+
+      <!-- Workspace Grid: Left = AI Surplus Publisher, Right = Pending Pickups & Active Offers -->
+      <div class="grid grid-cols-12 gap-gutter-xl items-start">
+
+        <!-- Left Column (7 cols): AI Surplus Publisher -->
+        <section id="publicar" aria-label="Publicar excedente con Gemini AI" class="col-span-7 p-gutter-xl rounded-md bg-surface neu-raised flex flex-col gap-gutter-lg">
+          <header class="flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-gutter-xs">
+              <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Nueva publicación con IA</h2>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Paso 1: Fotografía el excedente · Paso 2: Confirma y publica</p>
+            </div>
+            <span class="h-7 inline-flex items-center gap-gutter-xs px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">auto_awesome</span>
+              <span data-design-text-token="code-md">Gemini Vision</span>
+            </span>
+          </header>
+
+          <!-- Photo Preview + Sample Switcher + Analyze Trigger -->
+          <div class="grid grid-cols-12 gap-gutter-md items-stretch">
+            <div class="col-span-6 relative rounded overflow-hidden neu-inset p-gutter-xs bg-surface">
+              <img id="preview-photo" src="https://lh3.googleusercontent.com/aida/ALJJyrAqushZezVUnZ-K2f8fziw1c0N06fMLKPLQnyfGCmtXdeFhSHSXasSIxg_wS84hnjQ7ukvjO-bG9vX1uYWuP2XYVEbXmo_3Cp7_ysIbhkulEczWzE9sjmEYyUcnbXUbK-0spLfAEif5ChcWZaGHuiS2yR7zMP746lmPoKZuAd2PklEQYd909hCEmXGofiKUOPxoST7_3xW1FzAkC_mZE2Nv4JuUXPj4mK_03tQOBTtwUS6JbeFI" alt="Fotografía de excedente alimentario" class="w-full h-48 object-cover rounded-sm" data-stitch-original-src="4f460f460d560371===../../images/pan_excedente.jpg">
+            </div>
+
+            <div class="col-span-6 flex flex-col justify-between gap-gutter-sm">
+              <div class="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
+                <div class="flex items-center justify-between gap-gutter-xs">
+                  <span class="font-label text-label-sm text-primary" data-design-text-token="label-sm">DETECCIÓN GEMINI</span>
+                  <span id="ai-confidence" class="font-code text-code-md text-on-surface tabular-nums" data-design-text-token="code-md">91% conf.</span>
+                </div>
+                <p id="ai-summary" class="font-body text-body-md text-on-surface" data-design-text-token="body-md">
+                  Detectado: <strong>Pan francés</strong> (~30 unidades) en categoría Panadería.
+                </p>
+                <p class="font-body text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
+                  Revisa y confirma la cantidad real antes de publicar.
+                </p>
+              </div>
+
+              <div class="flex flex-wrap gap-gutter-xs">
+                <button type="button" data-sample="pan" class="sample-btn min-h-[36px] px-gutter-sm rounded-full bg-primary text-on-primary font-label text-label-sm neu-raised-sm">Foto: Pan</button>
+                <button type="button" data-sample="empanadas" class="sample-btn min-h-[36px] px-gutter-sm rounded-full bg-surface text-on-surface font-label text-label-sm neu-raised-sm">Foto: Empanadas</button>
+                <button type="button" data-sample="frutas" class="sample-btn min-h-[36px] px-gutter-sm rounded-full bg-surface text-on-surface font-label text-label-sm neu-raised-sm">Foto: Frutas</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Auto-filled Form -->
+          <form id="publish-form" class="flex flex-col gap-gutter-md">
+            <div class="grid grid-cols-12 gap-gutter-md">
+              <label class="col-span-7 flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Producto</span>
+                <input id="field-product" type="text" value="Pan francés recién horneado" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary" required>
+              </label>
+
+              <label class="col-span-5 flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Categoría</span>
+                <select id="field-category" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+                  <option value="Panadería" selected>Panadería</option>
+                  <option value="Frutas y Verduras">Frutas y Verduras</option>
+                  <option value="Comida Preparada">Comida Preparada</option>
+                  <option value="Lácteos">Lácteos</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-12 gap-gutter-md">
+              <label class="col-span-4 flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Cantidad</span>
+                <input id="field-qty" type="number" min="1" value="30" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary" required>
+              </label>
+
+              <label class="col-span-4 flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Unidad</span>
+                <select id="field-unit" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+                  <option value="unidades" selected>Unidades</option>
+                  <option value="packs">Packs</option>
+                  <option value="kg">Kilogramos (kg)</option>
+                  <option value="porciones">Porciones</option>
+                </select>
+              </label>
+
+              <label class="col-span-4 flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Horario de recogida</span>
+                <input id="field-window" type="text" value="19:00 – 21:00" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary" required>
+              </label>
+            </div>
+
+            <!-- Mode Toggle: Venta recuperativa vs Donación solidaria -->
+            <div class="flex flex-col gap-gutter-xs">
+              <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Modalidad de publicación</span>
+              <div class="grid grid-cols-2 gap-gutter-md">
+                <button type="button" id="mode-venta" aria-pressed="true" class="mode-btn min-h-[48px] px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary inline-flex items-center justify-center gap-gutter-xs">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">sell</span>
+                  <span data-design-text-token="label-lg">Venta recuperativa</span>
+                </button>
+                <button type="button" id="mode-donacion" aria-pressed="false" class="mode-btn min-h-[48px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary">
+                  <span class="material-symbols-outlined text-title-md text-primary" aria-hidden="true">volunteer_activism</span>
+                  <span data-design-text-token="label-lg">Donación solidaria</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Price Fields (Venta) -->
+            <div id="venta-fields" class="grid grid-cols-2 gap-gutter-md">
+              <label class="flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Precio original (S/)</span>
+                <input id="field-orig-price" type="text" value="15.00" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary">
+              </label>
+              <label class="flex flex-col gap-gutter-xs">
+                <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Precio recuperativo (S/)</span>
+                <input id="field-rescue-price" type="text" value="7.50" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-code text-code-md tabular-nums focus:ring-2 focus:ring-primary">
+              </label>
+            </div>
+
+            <!-- Donation Notice (Donación) -->
+            <div id="donacion-fields" hidden class="p-gutter-md rounded bg-surface neu-inset flex items-start gap-gutter-sm">
+              <span class="material-symbols-outlined text-primary text-title-lg" aria-hidden="true">hub</span>
+              <div class="flex flex-col gap-gutter-xs">
+                <span class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Priorización automática para ollas comunes</span>
+                <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">
+                  Al publicar como donación solidaria (S/ 0.00), Yapamas alertará a organizaciones verificadas cercanas según distancia y beneficiarios.
+                </p>
+              </div>
+            </div>
+
+            <!-- Sanitary Declaration -->
+            <label class="flex items-center gap-gutter-sm pt-gutter-xs cursor-pointer">
+              <input type="checkbox" checked class="rounded border-outline text-primary focus:ring-primary">
+              <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">
+                Confirmo que los alimentos son aptos para consumo humano y cumplen condiciones adecuadas de conservación.
+              </span>
+            </label>
+
+            <div class="flex items-center justify-between gap-gutter-md pt-gutter-xs">
+              <span id="publish-feedback" class="font-label text-label-lg text-primary" data-design-text-token="label-lg"></span>
+              <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="submit" class="min-h-[48px] px-gutter-xl py-gutter-sm inline-flex items-center gap-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2">
+                <span class="material-symbols-outlined text-title-lg" aria-hidden="true">publish</span>
+                <span data-design-text-token="label-lg">Publicar excedente</span>
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- Right Column (5 cols): Pending Pickups & Active Publications -->
+        <div class="col-span-5 flex flex-col gap-gutter-lg">
+
+          <!-- Pending Pickups -->
+          <section id="reservas" aria-label="Reservas por confirmar entrega" class="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Entregas por confirmar</h2>
+              <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-warning text-on-warning font-label text-label-sm" data-design-text-token="label-sm">2 pendientes</span>
+            </header>
+
+            <div class="flex flex-col gap-gutter-md">
+              <!-- Pickup 1 -->
+              <article class="p-gutter-md rounded bg-surface neu-raised-sm flex flex-col gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span class="font-code text-code-md text-primary tabular-nums" data-design-text-token="code-md">YAP-4829</span>
+                  <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm" data-design-text-token="label-sm">Venta · S/ 15.00</span>
+                </div>
+                <p class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Lucía Mendoza · 2 packs Pan Francés</p>
+                <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs">
+                  <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Recoge hoy 19:30</span>
+                  <button type="button" class="confirm-pickup min-h-[40px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary">
+                    <span data-design-text-token="label-sm">Confirmar entrega</span>
+                  </button>
+                </div>
+              </article>
+
+              <!-- Pickup 2 -->
+              <article class="p-gutter-md rounded bg-surface neu-raised-sm flex flex-col gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span class="font-code text-code-md text-primary tabular-nums" data-design-text-token="code-md">YAP-3104</span>
+                  <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm" data-design-text-token="label-sm">Donación solidaria</span>
+                </div>
+                <p class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Olla Común Santa Rosa · 12 kg pan</p>
+                <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs">
+                  <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">85 beneficiarios · 0.8 km</span>
+                  <button type="button" class="confirm-pickup min-h-[40px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary">
+                    <span data-design-text-token="label-sm">Confirmar entrega</span>
+                  </button>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- Active Publications -->
+          <section id="activas" aria-label="Publicaciones activas" class="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Publicaciones activas</h2>
+              <span id="active-count" class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">2 activas</span>
+            </header>
+
+            <div id="active-list" class="flex flex-col gap-gutter-sm">
+              <div class="p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm">
+                <div class="flex flex-col">
+                  <span class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Pack Pan Francés (12 u.)</span>
+                  <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">6 disp. · S/ 7.50 · 19:00–21:00</span>
+                </div>
+                <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm" data-design-text-token="label-sm">Activa</span>
+              </div>
+
+              <div class="p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm">
+                <div class="flex flex-col">
+                  <span class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Empanadas Mixtas (6 u.)</span>
+                  <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">5 disp. · S/ 12.00 · 19:30–21:00</span>
+                </div>
+                <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm" data-design-text-token="label-sm">Activa</span>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </div>
+
+    </main>
+
+  </div>
+
+  <script data-stitch-original-script="4f460f460d560371===../../images/pan_excedente.jpg|||d8ab364a048173a1===../../images/empanadas_artesanales.jpg|||144ad0145fa2f214===../../images/canasta_frutas.jpg">
+    (function () {
+      const samples = {
+        pan: {
+          img: 'https://lh3.googleusercontent.com/aida/ALJJyrAqushZezVUnZ-K2f8fziw1c0N06fMLKPLQnyfGCmtXdeFhSHSXasSIxg_wS84hnjQ7ukvjO-bG9vX1uYWuP2XYVEbXmo_3Cp7_ysIbhkulEczWzE9sjmEYyUcnbXUbK-0spLfAEif5ChcWZaGHuiS2yR7zMP746lmPoKZuAd2PklEQYd909hCEmXGofiKUOPxoST7_3xW1FzAkC_mZE2Nv4JuUXPj4mK_03tQOBTtwUS6JbeFI',
+          product: 'Pan francés recién horneado',
+          cat: 'Panadería',
+          qty: '30',
+          unit: 'unidades',
+          conf: '91% conf.',
+          summary: 'Detectado: <strong>Pan francés</strong> (~30 unidades) en categoría Panadería.'
+        },
+        empanadas: {
+          img: 'https://lh3.googleusercontent.com/aida/ALJJyrBsTiQfV2gumYHVyRbzs1YLKMDyXsqRS8uRKl3Y5hZK3Nv-hOSWMqWu1U2sdoigSvSm50CE2JwfUBXrNAkcr708GAcKfCKob5-N_KuHJAwQH_2gBE2DfcUEGr8cQoqtz3DK6YmmYJaTfeCRBlDzQqbClMwx8VbKigm3MtRnVSSWmI6m09YqTEMpkUTTgVBM-B_BVXaAxtiNVcnveJaiuu0CgfEhr59VPjEV_71QY8ePkvkLyQo_XNqQQzCzWPHA',
+          product: 'Empanadas mixtas horneadas',
+          cat: 'Panadería',
+          qty: '18',
+          unit: 'unidades',
+          conf: '89% conf.',
+          summary: 'Detectado: <strong>Empanadas horneadas</strong> (~18 unidades) en categoría Panadería.'
+        },
+        frutas: {
+          img: 'https://lh3.googleusercontent.com/aida/ALJJyrDDU5fvVoFidheuofW0gQEbHSfHl930dja7Z20fXoTbh661vJjOFbmLx4qyfsA0H4kxGJsbxF5NdB06itX195wS1INh90qI09TM0RRZoFlLUV1gT9zUytmdT0HHNY9ipuzGQ5HuAuv52Dz9J-h79B5m1T8fyWDt0F8aW9Z5mVtQiESKEKORo_wA3FEtPBj1SYco3CmGlAzQIebZP-AztMpVmjwb05ZToKnJyNFpdATLmZU_e5Iq',
+          product: 'Frutas frescas de estación',
+          cat: 'Frutas y Verduras',
+          qty: '8',
+          unit: 'kg',
+          conf: '94% conf.',
+          summary: 'Detectado: <strong>Mango, papaya y granadilla</strong> (~8 kg) en Frutas y Verduras.'
+        }
+      };
+
+      const sampleBtns = document.querySelectorAll('.sample-btn');
+      sampleBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const s = samples[btn.getAttribute('data-sample')];
+          document.getElementById('preview-photo').src = s.img;
+          document.getElementById('field-product').value = s.product;
+          document.getElementById('field-category').value = s.cat;
+          document.getElementById('field-qty').value = s.qty;
+          document.getElementById('field-unit').value = s.unit;
+          document.getElementById('ai-confidence').textContent = s.conf;
+          document.getElementById('ai-summary').innerHTML = s.summary;
+
+          sampleBtns.forEach((b) => {
+            const active = b === btn;
+            b.classList.toggle('bg-primary', active);
+            b.classList.toggle('text-on-primary', active);
+            b.classList.toggle('bg-surface', !active);
+            b.classList.toggle('text-on-surface', !active);
+          });
+        });
+      });
+
+      const modeVenta = document.getElementById('mode-venta');
+      const modeDonacion = document.getElementById('mode-donacion');
+      const ventaFields = document.getElementById('venta-fields');
+      const donacionFields = document.getElementById('donacion-fields');
+      let currentMode = 'venta';
+
+      function setMode(mode) {
+        currentMode = mode;
+        const isVenta = mode === 'venta';
+        modeVenta.setAttribute('aria-pressed', String(isVenta));
+        modeDonacion.setAttribute('aria-pressed', String(!isVenta));
+        modeVenta.classList.toggle('bg-primary', isVenta);
+        modeVenta.classList.toggle('text-on-primary', isVenta);
+        modeVenta.classList.toggle('bg-surface', !isVenta);
+        modeVenta.classList.toggle('text-on-surface', !isVenta);
+        modeDonacion.classList.toggle('bg-primary', !isVenta);
+        modeDonacion.classList.toggle('text-on-primary', !isVenta);
+        modeDonacion.classList.toggle('bg-surface', isVenta);
+        modeDonacion.classList.toggle('text-on-surface', isVenta);
+        ventaFields.hidden = !isVenta;
+        donacionFields.hidden = isVenta;
+      }
+
+      modeVenta.addEventListener('click', () => setMode('venta'));
+      modeDonacion.addEventListener('click', () => setMode('donacion'));
+
+      document.getElementById('publish-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = document.getElementById('field-product').value.trim();
+        const qty = document.getElementById('field-qty').value;
+        const unit = document.getElementById('field-unit').value;
+        const win = document.getElementById('field-window').value;
+        const priceText = currentMode === 'venta'
+          ? 'S/ ' + document.getElementById('field-rescue-price').value
+          : 'Donación solidaria';
+
+        const row = document.createElement('div');
+        row.className = 'p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm';
+        row.innerHTML = '<div class="flex flex-col"><span class="font-title text-title-md text-on-surface">' + name + '</span><span class="font-body text-body-md text-on-surface-variant">' + qty + ' ' + unit + ' · ' + priceText + ' · ' + win + '</span></div><span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm">Nueva</span>';
+        document.getElementById('active-list').prepend(row);
+        const total = document.getElementById('active-list').children.length;
+        document.getElementById('active-count').textContent = total + ' activas';
+        document.getElementById('publish-feedback').textContent = 'Publicado en Yapamas';
+      });
+
+      document.querySelectorAll('.confirm-pickup').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          btn.disabled = true;
+          btn.classList.remove('bg-primary', 'text-on-primary', 'neu-primary');
+          btn.classList.add('bg-success', 'text-on-success');
+          btn.querySelector('span').textContent = 'Entregado ✓';
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

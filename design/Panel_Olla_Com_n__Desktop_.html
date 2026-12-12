@@ -1,0 +1,343 @@
+<!DOCTYPE html><html lang="es"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yapamas — Panel Olla Común (Desktop)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="3faa9d436ec97e6a===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#006666',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#A2F0EF',
+        'on-primary-container': '#002020',
+        'secondary': '#F1F2F5',
+        'on-secondary': '#1E2938',
+        'surface': '#E7E5E4',
+        'on-surface': '#1E2938',
+        'surface-variant': '#DCD9D7',
+        'on-surface-variant': '#474746',
+        'outline': '#ACABAA',
+        'outline-variant': '#C8C6C5',
+        'success': '#00A63D',
+        'on-success': '#1E2938',
+        'warning': '#FE9900',
+        'on-warning': '#1E2938',
+        'danger': '#FF2157',
+        'on-danger': '#1D1D1D',
+        'info': '#096969',
+        'on-info': '#FFFFFF',
+        'shadow-light': '#FFFFFF',
+        'shadow-dark': '#C4C1BF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'code': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'code-md': ['13px', { lineHeight: '18px', letterSpacing: '0.3px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;family=Instrument+Sans:wght@400;600;700&amp;family=Red+Hat+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .neu-raised { box-shadow: -6px -6px 12px rgba(255,255,255,0.85), 6px 6px 12px rgba(178,173,169,0.55); }
+    .neu-raised-sm { box-shadow: -4px -4px 8px rgba(255,255,255,0.85), 4px 4px 8px rgba(178,173,169,0.50); }
+    .neu-inset { box-shadow: inset 4px 4px 8px rgba(178,173,169,0.55), inset -4px -4px 8px rgba(255,255,255,0.85); }
+    .neu-primary { box-shadow: -4px -4px 10px rgba(255,255,255,0.75), 4px 4px 10px rgba(0,50,50,0.35); }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- Header -->
+    <header class="sticky top-0 z-30 bg-surface border-b border-outline-variant">
+      <div class="max-w-7xl mx-auto px-page-margin py-gutter-md flex items-center justify-between gap-gutter-lg">
+        <div class="flex items-center gap-gutter-md">
+          <div class="w-11 h-11 rounded bg-primary text-on-primary flex items-center justify-center neu-primary">
+            <span class="material-symbols-outlined text-headline-md" aria-hidden="true">volunteer_activism</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Yapamas Olla Común</span>
+            <span class="font-body text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Olla Común Santa Rosa · Surquillo</span>
+          </div>
+        </div>
+
+        <nav aria-label="Navegación organización" class="flex items-center gap-gutter-sm">
+          <a href="#donaciones" aria-current="page" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-primary font-label text-label-lg neu-inset inline-flex items-center gap-gutter-xs focus-visible:outline-2 focus-visible:outline-primary">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">notifications_active</span>
+            <span data-design-text-token="label-lg">Donaciones (3)</span>
+          </a>
+          <a href="#recepcion" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center gap-gutter-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">fact_check</span>
+            <span data-design-text-token="label-lg">Mis reservas</span>
+          </a>
+          <a href="#perfil-olla" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center gap-gutter-xs hover:text-primary focus-visible:outline-2 focus-visible:outline-primary">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">verified_user</span>
+            <span data-design-text-token="label-lg">Mi organización</span>
+          </a>
+        </nav>
+
+        <span class="h-8 inline-flex items-center gap-gutter-xs px-gutter-md rounded-full bg-success text-on-success font-label text-label-sm">
+          <span class="material-symbols-outlined text-title-md" aria-hidden="true">verified</span>
+          <span data-design-text-token="label-sm">Aprobada · Padrón MIDIS</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-section flex flex-col gap-gutter-xl">
+
+      <!-- Organization Profile & MIDIS Verification Card -->
+      <section id="perfil-olla" aria-label="Perfil de la organización" class="p-gutter-xl rounded-md bg-surface neu-raised grid grid-cols-12 gap-gutter-xl items-center">
+        <div class="col-span-6 flex flex-col gap-gutter-sm">
+          <div class="flex items-center gap-gutter-sm">
+            <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums" data-design-text-token="code-md">
+              OC-150141-042
+            </span>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Representante: Rosa Quispe</span>
+          </div>
+          <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" class="font-display text-display-lg text-on-surface" data-design-text-token="display-lg">
+            Olla Común Santa Rosa
+          </h1>
+          <p class="font-body text-body-lg text-on-surface-variant" data-design-text-token="body-lg">
+            Asentamiento Humano Villa Victoria, Surquillo · Registro verificado en el padrón oficial MIDIS y acreditado por administración.
+          </p>
+        </div>
+
+        <div class="col-span-6 grid grid-cols-3 gap-gutter-md items-stretch">
+          <div class="p-gutter-md rounded bg-surface neu-inset flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">BENEFICIARIOS</span>
+            <p class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">85</p>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">personas activas</span>
+          </div>
+          <div class="p-gutter-md rounded bg-surface neu-inset flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">DONACIONES</span>
+            <p class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">14</p>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">entregas recibidas</span>
+          </div>
+          <div class="p-gutter-md rounded bg-surface neu-inset flex flex-col justify-between gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">RESCATADO</span>
+            <p class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">118 kg</p>
+            <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">este mes</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Main Grid: Left = Prioritized Donations, Right = Active Reservations & History -->
+      <div class="grid grid-cols-12 gap-gutter-xl items-start">
+
+        <!-- Left (7 cols): Prioritized Donation Alerts -->
+        <section id="donaciones" aria-label="Donaciones solidarias disponibles" class="col-span-7 flex flex-col gap-gutter-md">
+          <header class="flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-gutter-xs">
+              <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Alertas de donación cercanas</h2>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Priorizadas automáticamente por cercanía a Surquillo y beneficiarios registrados.</p>
+            </div>
+            <span class="font-code text-code-md text-primary tabular-nums" data-design-text-token="code-md">3 disponibles</span>
+          </header>
+
+          <div class="flex flex-col gap-gutter-md">
+            <!-- Donation 1 -->
+            <article class="p-gutter-md rounded-md bg-surface neu-raised grid grid-cols-12 gap-gutter-md items-center">
+              <div class="col-span-4 rounded overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrAqushZezVUnZ-K2f8fziw1c0N06fMLKPLQnyfGCmtXdeFhSHSXasSIxg_wS84hnjQ7ukvjO-bG9vX1uYWuP2XYVEbXmo_3Cp7_ysIbhkulEczWzE9sjmEYyUcnbXUbK-0spLfAEif5ChcWZaGHuiS2yR7zMP746lmPoKZuAd2PklEQYd909hCEmXGofiKUOPxoST7_3xW1FzAkC_mZE2Nv4JuUXPj4mK_03tQOBTtwUS6JbeFI" alt="Pan francés en donación" class="w-full h-36 object-cover" data-stitch-original-src="4f460f460d560371===../../images/pan_excedente.jpg">
+              </div>
+              <div class="col-span-8 flex flex-col justify-between gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm" data-design-text-token="label-sm">Prioridad alta · 0.8 km</span>
+                  <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">19:00–21:00</span>
+                </div>
+                <div class="flex flex-col gap-gutter-xs">
+                  <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Pan francés del día (12 kg)</h3>
+                  <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Panadería El Trigal · Jr. Dante 420, Surquillo</p>
+                </div>
+                <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs">
+                  <span class="font-title text-title-md text-primary" data-design-text-token="title-md">Donación gratuita (S/ 0.00)</span>
+                  <button type="button" data-reserve-don="Pan francés del día (12 kg)" class="reserve-don-btn min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110">
+                    <span data-design-text-token="label-lg">Reservar donación</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+
+            <!-- Donation 2 -->
+            <article class="p-gutter-md rounded-md bg-surface neu-raised grid grid-cols-12 gap-gutter-md items-center">
+              <div class="col-span-4 rounded overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrDDU5fvVoFidheuofW0gQEbHSfHl930dja7Z20fXoTbh661vJjOFbmLx4qyfsA0H4kxGJsbxF5NdB06itX195wS1INh90qI09TM0RRZoFlLUV1gT9zUytmdT0HHNY9ipuzGQ5HuAuv52Dz9J-h79B5m1T8fyWDt0F8aW9Z5mVtQiESKEKORo_wA3FEtPBj1SYco3CmGlAzQIebZP-AztMpVmjwb05ZToKnJyNFpdATLmZU_e5Iq" alt="Frutas y verduras surtidas" class="w-full h-36 object-cover" data-stitch-original-src="144ad0145fa2f214===../../images/canasta_frutas.jpg">
+              </div>
+              <div class="col-span-8 flex flex-col justify-between gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm" data-design-text-token="label-sm">Cercano · 1.1 km</span>
+                  <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">18:30–20:30</span>
+                </div>
+                <div class="flex flex-col gap-gutter-xs">
+                  <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Frutas y verduras surtidas (15 kg)</h3>
+                  <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Puesto La Merced · Mercado N° 1 Surquillo</p>
+                </div>
+                <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs">
+                  <span class="font-title text-title-md text-primary" data-design-text-token="title-md">Donación gratuita (S/ 0.00)</span>
+                  <button type="button" data-reserve-don="Frutas y verduras surtidas (15 kg)" class="reserve-don-btn min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110">
+                    <span data-design-text-token="label-lg">Reservar donación</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+
+            <!-- Donation 3 -->
+            <article class="p-gutter-md rounded-md bg-surface neu-raised grid grid-cols-12 gap-gutter-md items-center">
+              <div class="col-span-4 rounded overflow-hidden">
+                <img src="https://lh3.googleusercontent.com/aida/ALJJyrDBS1ANfl1EVXAPNF6_Czs2myHK1cF3y-MbqpW2ARRAEto110AKBherpq7WKmXDgVn2oCYYL5OGslTBYfYNjGmPErp01eQr-mWrg71ixI5CuP90QAICAXNyjdJ_PetQx2Qog1t5sdHdE06Ai05bVQRPm9lUZ38xeMh9CnnYui3R5Z0tASagCpUGcdeIkRrGA93jUus7zBfBgdscXoH2MapqLPUST5_ZklEFmdA9hmnnzDOsNlE" alt="Menús preparados en envases" class="w-full h-36 object-cover" data-stitch-original-src="edb5cb219b5b3966===../../images/menu_criollo.jpg">
+              </div>
+              <div class="col-span-8 flex flex-col justify-between gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-label text-label-sm neu-raised-sm" data-design-text-token="label-sm">1.6 km · Miraflores</span>
+                  <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">17:00–18:30</span>
+                </div>
+                <div class="flex flex-col gap-gutter-xs">
+                  <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Menús preparados (20 porciones)</h3>
+                  <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Cocina Doña Meche · Av. Angamos Este 780</p>
+                </div>
+                <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs">
+                  <span class="font-title text-title-md text-primary" data-design-text-token="title-md">Donación gratuita (S/ 0.00)</span>
+                  <button type="button" data-reserve-don="Menús preparados (20 porciones)" class="reserve-don-btn min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110">
+                    <span data-design-text-token="label-lg">Reservar donación</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Right (5 cols): Active Reservations & Reception Confirmation -->
+        <div id="recepcion" class="col-span-5 flex flex-col gap-gutter-lg">
+          <section aria-label="Reservas activas por recoger" class="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+            <header class="flex items-center justify-between gap-gutter-sm">
+              <h2 class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Por recoger y confirmar</h2>
+              <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-warning text-on-warning font-label text-label-sm" data-design-text-token="label-sm">1 activa</span>
+            </header>
+
+            <div id="olla-reservations" class="flex flex-col gap-gutter-md">
+              <article class="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm">
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span class="font-code text-code-md text-primary tabular-nums" data-design-text-token="code-md">YAP-3104</span>
+                  <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">Hoy · 19:00</span>
+                </div>
+                <p class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Pan francés (12 kg) · Panadería El Trigal</p>
+                <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Presenta el código al recoger y confirma la recepción aquí.</p>
+                <button type="button" class="confirm-rec-btn w-full min-h-[44px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-lg neu-primary">
+                  <span data-design-text-token="label-lg">Confirmar recepción</span>
+                </button>
+              </article>
+            </div>
+          </section>
+
+          <section aria-label="Historial de recepciones" class="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+            <h2 class="font-headline text-title-lg text-on-surface" data-design-text-token="title-lg">Historial reciente</h2>
+            <div class="flex flex-col gap-gutter-sm">
+              <div class="p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm">
+                <div class="flex flex-col">
+                  <span class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Verduras surtidas (18 kg)</span>
+                  <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">08 Dic · Mercado N° 1 Surquillo</span>
+                </div>
+                <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm" data-design-text-token="label-sm">Recibido</span>
+              </div>
+              <div class="p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm">
+                <div class="flex flex-col">
+                  <span class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Menú criollo (24 porciones)</span>
+                  <span class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">05 Dic · Cocina Doña Meche</span>
+                </div>
+                <span class="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm" data-design-text-token="label-sm">Recibido</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+      </div>
+    </main>
+
+  </div>
+
+  <script>
+    (function () {
+      document.querySelectorAll('.reserve-don-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = btn.getAttribute('data-reserve-don');
+          btn.disabled = true;
+          btn.classList.remove('bg-primary', 'text-on-primary', 'neu-primary');
+          btn.classList.add('bg-success', 'text-on-success');
+          btn.querySelector('span').textContent = 'Reservada ✓';
+
+          const code = 'YAP-' + Math.floor(1000 + Math.random() * 9000);
+          const card = document.createElement('article');
+          card.className = 'p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm';
+          card.innerHTML = '<div class="flex items-center justify-between gap-gutter-sm"><span class="font-code text-code-md text-primary tabular-nums">' + code + '</span><span class="font-code text-code-md text-on-surface-variant">Recién reservada</span></div><p class="font-title text-title-md text-on-surface">' + item + '</p><button type="button" class="confirm-rec-btn w-full min-h-[44px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-lg neu-primary"><span>Confirmar recepción</span></button>';
+          document.getElementById('olla-reservations').prepend(card);
+        });
+      });
+
+      document.getElementById('olla-reservations').addEventListener('click', (e) => {
+        const btn = e.target.closest('.confirm-rec-btn');
+        if (!btn) return;
+        btn.disabled = true;
+        btn.classList.remove('bg-primary', 'text-on-primary', 'neu-primary');
+        btn.classList.add('bg-success', 'text-on-success');
+        btn.querySelector('span').textContent = 'Recepción confirmada ✓';
+      });
+    })();
+  </script>
+
+
+</body></html>

@@ -1,0 +1,90 @@
+Actúa como un ingeniero full-stack senior. Vas a construir "Yapamas", una plataforma web responsiva (prioridad móvil) que conecta excedentes de alimentos de comercios con ciudadanos (venta recuperativa) y ollas comunes (donación solidaria) en Lima Metropolitana, usando Gemini como núcleo operativo. Es un MVP para el Hackathon DevFest Lima 2026, evaluado por: Integración de IA 30%, Innovación e impacto 30%, Funcionalidad 20%, Presentación/Writeup 20%.
+# 0. REGLA DE TRABAJO
+Construye por ETAPAS (sección 12). Ahora ejecuta SOLO la ETAPA 1. No avances a la siguiente hasta que yo lo pida. Al terminar cada etapa, indica qué quedó funcionando y qué falta. No inventes funcionalidades fuera de este documento. Toda la interfaz va en español (Perú) y la moneda es S/.
+# 1. STACK
+- Frontend: React + TypeScript + Tailwind CSS.
+- Backend: Node.js (Express) en el mismo proyecto. Será desplegado en Cloud Run.
+- Firebase: Authentication, Cloud Firestore, Storage, Security Rules (y Admin SDK en el servidor).
+- Mapas: Leaflet + OpenStreetMap.
+- IA: Gemini API, SIEMPRE llamada desde el backend. La clave nunca se expone al cliente. Usa un modelo Gemini Flash vigente en AI Studio que soporte imagen, audio, salida estructurada (responseSchema) y function calling.
+# 2. DISEÑO
+Ya existe un diseño creado en Google Stitch. Está en la carpeta /design (capturas y código HTML/Tailwind por pantalla). Es la FUENTE DE VERDAD visual: respeta colores, tipografías, espaciados, radios de borde, sombras y jerarquía. Conviértelo en componentes React reutilizables. Si el diseño no cubre una pantalla, crea una coherente con su estilo. Referencia de paleta si falta algo: #15803D, #22C55E, #F0FDF4, #F8FAFC, #334155. Estilo: minimalista, tarjetas suaves, formularios cortos, mobile-first.
+Elementos de IA que deben tener presencia visual: botón de foto y de micrófono al publicar; lista de ítems detectados con etiqueta de confianza (amarillo si requiere revisión); barra/chat del asistente; tarjeta de donación con explicación y raciones estimadas.
+# 3. ROLES Y FLUJOS
+Roles: comercio, ciudadano, organizacion, admin (mínimo: revocar accesos y ver impacto). El rol admin NUNCA se asigna desde el frontend.
+COMERCIO
+- Registra su establecimiento (nombre, distrito, dirección, pin en mapa).
+- "Publicar excedente": foto (puede traer varios productos) y/o audio. Gemini devuelve una lista de ítems; el formulario se autocompleta; los ítems con baja confianza se marcan en amarillo; el comerciante revisa, edita y confirma. Por ítem elige modalidad VENTA o DONACION, cantidad, precio original y horario de recogida.
+- Ve publicaciones activas, gestiona reservas y confirma entregas (ingresando el código de recogida).
+- Si Gemini falla, existe un formulario manual alternativo.
+ORGANIZACION (olla común)
+- Registro simplificado: elige rol Organización, ingresa el CÓDIGO de olla; la app lo busca en midis_ollas y muestra nombre, distrito, estado y beneficiarios; aparece la confirmación "¿Confirmas que eres representante de esta olla común? Esta declaración quedará registrada."; si acepta, se guarda declaracion_representante=true, fecha y usuario, y se da acceso.
+- Reglas: solo códigos con estado ACTIVO; un código solo puede vincularse a un usuario (si ya fue reclamado, se bloquea); se muestra como "validada con el padrón" (nunca "verificada documentalmente"); el admin puede revocar.
+- Ve donaciones disponibles con distancia, raciones estimadas y explicación de prioridad; recibe alertas internas; reserva, confirma recepción, consulta historial.
+CIUDADANO
+- Catálogo con búsqueda, filtros por categoría/precio/distrito y mapa.
+- Asistente de búsqueda por texto o voz.
+- Reserva (elige cantidad), recibe código de recogida, consulta historial. Sin delivery: recogida en el establecimiento.
+# 4. MODELO DE DATOS (Firestore)
+users: uid, nombre, email, rol, estado, creado_en.
+businesses: id, owner_uid, nombre, distrito, direccion, lat, lng, ubicacion_confirmada.
+organizations: id, owner_uid, codigo_olla_comun, nombre, distrito, ubigeo, beneficiarios_padron, lat, lng, declaracion_representante (bool), fecha_declaracion, estado.
+midis_ollas (solo lectura para clientes; doc id = codigo_olla_comun): codigo_olla_comun, nombre, nombre_normalizado, direccion, departamento, provincia, distrito, distrito_normalizado, ubigeo (STRING), estado, beneficiarios_padron (number), lat, lng, ubicacion_aproximada, fuente, importado_en.
+publications: id, business_id, estado (AVAILABLE|RESERVED|COMPLETED|EXPIRED|CANCELLED), recogida_desde, recogida_hasta, foto_url, items[] donde cada ítem tiene: item_id, producto, categoria, modalidad (VENTA|DONACION), unidad, cantidad_total, cantidad_reservada, cantidad_entregada, peso_unitario_g, precio_original, precio_recuperativo, precio_sugerido_ia, confianza, requiere_revision.
+reservations: id, publication_id, item_id, solicitante_uid, tipo (CIUDADANO|ORGANIZACION), cantidad, estado (PENDING|CONFIRMED|PICKED_UP|CANCELLED), codigo_recogida, creado_en.
+impact_events: id, reservation_id, kg, ahorro, raciones_estimadas, tipo, fecha.
+notifications: id, destino_uid, tipo, publication_id, mensaje, explicacion_ia, raciones_estimadas, leida.
+ai_logs: id, tipo, sugerencia_ia (json), valor_confirmado (json), fecha. Sirve para medir precisión de la IA.
+# 5. PADRÓN (midis_ollas)
+Fuente: un JSON ya depurado (ollas_lima_metropolitana.json, array de objetos con los campos de midis_ollas) que subiré al proyecto. Contiene ~2.175 ollas ACTIVAS de la provincia de Lima (ubigeo 1501xx) en 27 distritos. Tareas:
+- Crea un script/endpoint de importación SOLO para admin (no accesible desde el registro público) que cargue el JSON a Firestore usando codigo_olla_comun como ID del documento y escribiendo por lotes (batches de máx. 500).
+- Ubigeo y código SIEMPRE como string. Nunca convertir a número.
+- Búsqueda de coincidencia al registrar: primero exacta por código; si no, aproximada por nombre_normalizado + distrito_normalizado.
+- No hay coordenadas en el padrón: crea un archivo de centroides aproximados por distrito (lat/lng) para los distritos que aparezcan en el padrón, marcados como referenciales (ubicacion_aproximada=true). Al registrarse, la olla puede confirmar su pin en el mapa. Indica en un comentario que estos valores deben ser verificados por el equipo.
+# 6. INTELIGENCIA ARTIFICIAL (núcleo del proyecto)
+Endpoints del backend (todos validan el token de Firebase y el rol):
+POST /api/ia/analizar-foto
+- Entrada: 1 o más imágenes y/o audio opcional del comerciante.
+- Usa salida estructurada con responseSchema (no solo pedir JSON en el prompt). Salida:
+  { "items": [ { "producto", "categoria", "cantidad_estimada", "unidad", "peso_unitario_g", "fecha_vencimiento" (null si no se ve), "confianza" (0-1), "precio_recuperativo_sugerido", "requiere_revision", "observaciones" } ] }
+- Detecta varios productos por foto. Estima peso unitario realista por producto (para el panel de impacto).
+- Sugiere precio recuperativo según categoría, perecibilidad y hora de cierre. El servidor ACOTA la sugerencia: descuento entre 30% y 70% del precio original.
+- Si el audio es una instrucción (ej.: "tengo 30 panes y 8 pasteles, dona los pasteles"), interprétala y marca modalidad por ítem.
+- Reglas: la IA no certifica inocuidad; si la fecha es ilegible o el producto parece vencido, requiere_revision=true y se advierte; nunca publica por sí sola: siempre devuelve un BORRADOR que el comerciante confirma.
+- Guarda en ai_logs la sugerencia y, al confirmar, el valor final.
+- Manejo de errores: si Gemini falla o excede tiempo, el frontend muestra el formulario manual.
+POST /api/ia/explicar-donacion
+- Al publicarse una donación, el backend calcula un ranking DETERMINISTA de organizaciones validadas: filtra por distancia (haversine, radio configurable, por defecto 8 km) y puntúa score = 0.6 * cercania_normalizada + 0.4 * beneficiarios_normalizados (constantes configurables).
+- Para las organizaciones mejor ubicadas, llama a Gemini para generar (a) una explicación breve de por qué se prioriza y (b) una estimación de raciones posibles con una suposición explícita ("estimación referencial"). La IA NO decide el ranking: solo lo explica.
+- Crea notifications internas (sin WhatsApp ni SMS).
+POST /api/ia/asistente (agente con function calling)
+- Entrada: texto o audio + rol del usuario. Gemini elige entre funciones permitidas SEGÚN EL ROL:
+  - buscar_publicaciones(distrito?, categoria?, precio_max?, modalidad?)  [ciudadano]
+  - crear_borrador_publicacion(items, modalidad)  [comercio]
+  - listar_donaciones_cercanas()  [organización]
+- El asistente PROPONE y el usuario CONFIRMA. Nunca ejecuta reservas ni publicaciones por sí solo.
+- Muestra los resultados como tarjetas del catálogo, no solo texto.
+# 7. REGLAS DE NEGOCIO
+- Reservas con transacciones de Firestore: validar stock disponible = cantidad_total - cantidad_reservada - cantidad_entregada; evitar reservas duplicadas; actualizar estados de reserva y publicación.
+- Al reservar se genera un codigo_recogida corto; el comercio lo ingresa para confirmar la entrega y se crea el impact_event.
+- Publicaciones vencidas (fuera del horario) pasan a EXPIRED.
+- Panel de impacto: kg recuperados (cantidad entregada × peso_unitario_g), ahorro (precio_original - precio_recuperativo por unidad recogida), donaciones entregadas, beneficiarios potenciales, raciones estimadas y comercios participantes. No se calcula CO2.
+- Los alimentos vencidos no deben publicarse; el comercio declara condiciones de conservación. Yapamas no certifica alimentos.
+# 8. SEGURIDAD
+- Clave de Gemini solo en variables de entorno del servidor.
+- Security Rules: cada usuario solo escribe sus propios documentos; midis_ollas es de solo lectura para clientes; los roles y estados críticos solo se escriben desde el servidor (custom claims/Admin SDK); fotos con acceso restringido por reglas.
+- El backend verifica el ID token en cada endpoint y valida el rol antes de ejecutar funciones del asistente.
+# 9. DATOS DE DEMOSTRACIÓN (seed)
+Crea un script de seed con: 4-5 comercios en distintos distritos, 8-10 publicaciones (venta y donación) y reservas completadas de ejemplo, para que el catálogo y el panel de impacto no se vean vacíos. Incluye al menos tres ollas validadas cercanas entre sí para demostrar la priorización.
+# 10. NO INCLUIR
+Pasarela de pagos, delivery, chat en tiempo real, WhatsApp/SMS, app nativa, verificación documental de representantes, predicción de demanda, huella de carbono.
+# 11. CRITERIO DE ÉXITO (escenarios con persistencia real)
+1) Un comercio se registra, sube una foto y publica con ayuda de Gemini. 2) Un ciudadano encuentra y reserva. 3) El comercio confirma la recogida y el stock se actualiza. 4) Una organización ingresa su código, coincide con el padrón, confirma su representación y accede. 5) Una organización validada ve una donación con explicación y raciones, la reserva y confirma recepción. 6) Un comerciante publica por voz y un ciudadano encuentra el alimento con el asistente.
+# 12. ETAPAS
+ETAPA 1 (ahora): estructura del proyecto, rutas por rol, layout y TODAS las pantallas con el diseño de /design usando datos simulados (mock). Sin Firebase ni Gemini todavía. Responsive y navegación completa.
+ETAPA 2: Firebase Auth + roles, Firestore, Security Rules, publicación manual, catálogo, reservas transaccionales y confirmación de recogida.
+ETAPA 3: importación del padrón, registro de organización por código con declaración de representación, revocación por admin.
+ETAPA 4: /api/ia/analizar-foto (foto, varios ítems, peso, precio sugerido, voz) con formulario manual de respaldo y ai_logs.
+ETAPA 5: priorización de donaciones, /api/ia/explicar-donacion, notificaciones y mapa con Leaflet.
+ETAPA 6: asistente con function calling, panel de impacto, seed de demo y pulido.
+Empieza ahora con la ETAPA 1. You can hotlink images from the html

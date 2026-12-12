@@ -1,0 +1,255 @@
+<!DOCTYPE html><html lang="es"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yapamas — Crear cuenta (Desktop)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="3faa9d436ec97e6a===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#006666',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#A2F0EF',
+        'on-primary-container': '#002020',
+        'secondary': '#F1F2F5',
+        'on-secondary': '#1E2938',
+        'surface': '#E7E5E4',
+        'on-surface': '#1E2938',
+        'surface-variant': '#DCD9D7',
+        'on-surface-variant': '#474746',
+        'outline': '#ACABAA',
+        'outline-variant': '#C8C6C5',
+        'success': '#00A63D',
+        'on-success': '#1E2938',
+        'warning': '#FE9900',
+        'on-warning': '#1E2938',
+        'danger': '#FF2157',
+        'on-danger': '#1D1D1D',
+        'info': '#096969',
+        'on-info': '#FFFFFF',
+        'shadow-light': '#FFFFFF',
+        'shadow-dark': '#C4C1BF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'code': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'code-md': ['13px', { lineHeight: '18px', letterSpacing: '0.3px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;family=Instrument+Sans:wght@400;600;700&amp;family=Red+Hat+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .neu-raised { box-shadow: -6px -6px 12px rgba(255,255,255,0.85), 6px 6px 12px rgba(178,173,169,0.55); }
+    .neu-raised-sm { box-shadow: -4px -4px 8px rgba(255,255,255,0.85), 4px 4px 8px rgba(178,173,169,0.50); }
+    .neu-inset { box-shadow: inset 4px 4px 8px rgba(178,173,169,0.55), inset -4px -4px 8px rgba(255,255,255,0.85); }
+    .neu-primary { box-shadow: -4px -4px 10px rgba(255,255,255,0.75), 4px 4px 10px rgba(0,50,50,0.35); }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <main class="min-h-screen flex items-center justify-center p-page-margin">
+    <section class="w-full max-w-xl p-gutter-xl rounded-lg bg-surface neu-raised flex flex-col gap-gutter-lg">
+
+      <!-- Brand Header -->
+      <header class="flex flex-col items-center text-center gap-gutter-sm">
+        <div class="w-12 h-12 rounded bg-primary text-on-primary flex items-center justify-center neu-primary">
+          <span class="material-symbols-outlined text-headline-md" aria-hidden="true">eco</span>
+        </div>
+        <div class="flex flex-col gap-gutter-xs">
+          <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" class="font-display text-headline-lg text-on-surface" data-design-text-token="headline-lg">
+            Crea tu cuenta en Yapamas
+          </h1>
+          <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">
+            Elige tu rol en Lima Metropolitana para rescatar o compartir alimentos.
+          </p>
+        </div>
+      </header>
+
+      <!-- Role Selector -->
+      <div class="flex flex-col gap-gutter-xs">
+        <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Tipo de cuenta</span>
+        <div class="grid grid-cols-3 gap-gutter-sm" role="group" aria-label="Seleccionar rol">
+          <button type="button" data-role="ciudadano" aria-pressed="true" class="role-btn min-h-[44px] px-gutter-sm py-gutter-xs rounded bg-primary text-on-primary font-label text-label-lg neu-primary inline-flex items-center justify-center gap-gutter-xs">
+            <span class="material-symbols-outlined text-title-md" aria-hidden="true">person</span>
+            <span data-design-text-token="label-lg">Ciudadano</span>
+          </button>
+          <button type="button" data-role="comercio" aria-pressed="false" class="role-btn min-h-[44px] px-gutter-sm py-gutter-xs rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary">
+            <span class="material-symbols-outlined text-title-md text-primary" aria-hidden="true">storefront</span>
+            <span data-design-text-token="label-lg">Comercio</span>
+          </button>
+          <button type="button" data-role="olla" aria-pressed="false" class="role-btn min-h-[44px] px-gutter-sm py-gutter-xs rounded bg-surface text-on-surface font-label text-label-lg neu-raised-sm inline-flex items-center justify-center gap-gutter-xs hover:text-primary">
+            <span class="material-symbols-outlined text-title-md text-primary" aria-hidden="true">volunteer_activism</span>
+            <span data-design-text-token="label-lg">Olla común</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Registration Form -->
+      <form id="register-form" class="flex flex-col gap-gutter-md">
+        <div class="grid grid-cols-2 gap-gutter-md">
+          <label class="flex flex-col gap-gutter-xs">
+            <span id="name-label" class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Nombre completo</span>
+            <input type="text" placeholder="Ej. Lucía Mendoza" required class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+          </label>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Distrito en Lima</span>
+            <select class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+              <option value="Surquillo">Surquillo</option>
+              <option value="Miraflores">Miraflores</option>
+              <option value="Barranco">Barranco</option>
+              <option value="San Isidro">San Isidro</option>
+              <option value="Lince">Lince</option>
+              <option value="San Juan de Lurigancho">San Juan de Lurigancho</option>
+            </select>
+          </label>
+        </div>
+
+        <!-- Comercio Extra Fields -->
+        <div id="comercio-fields" hidden class="grid grid-cols-2 gap-gutter-md">
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Nombre del comercio</span>
+            <input type="text" placeholder="Ej. Panadería El Trigal" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+          </label>
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">RUC o rubro</span>
+            <input type="text" placeholder="Panadería / Restaurante" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+          </label>
+        </div>
+
+        <!-- Olla Común Extra Fields -->
+        <div id="olla-fields" hidden class="flex flex-col gap-gutter-sm">
+          <div class="grid grid-cols-2 gap-gutter-md">
+            <label class="flex flex-col gap-gutter-xs">
+              <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Código Olla Común (MIDIS)</span>
+              <input type="text" placeholder="Ej. OC-150141-042" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-code text-code-md focus:ring-2 focus:ring-primary">
+            </label>
+            <label class="flex flex-col gap-gutter-xs">
+              <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Nombre de la organización</span>
+              <input type="text" placeholder="Ej. Olla Santa Rosa" class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+            </label>
+          </div>
+          <p class="font-body text-label-sm text-on-surface-variant p-gutter-sm rounded bg-surface neu-inset" data-design-text-token="label-sm">
+            Validaremos el código contra el padrón oficial y revisaremos tu acreditación como representante.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-gutter-md">
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Correo electrónico</span>
+            <input type="email" autocomplete="email" placeholder="nombre@correo.pe" required class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+          </label>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Contraseña</span>
+            <input type="password" autocomplete="new-password" placeholder="Mínimo 8 caracteres" required class="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+          </label>
+        </div>
+
+        <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="submit" class="w-full min-h-[48px] mt-gutter-xs px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2">
+          <span data-design-text-token="label-lg">Crear cuenta</span>
+        </button>
+
+        <p id="reg-msg" hidden class="font-label text-label-sm text-primary text-center" role="status"></p>
+      </form>
+
+      <footer class="text-center">
+        <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">
+          ¿Ya tienes cuenta?
+          <a href="../login-desktop/LoginDesktop.html" class="font-label text-label-lg text-primary hover:underline">Inicia sesión</a>
+        </p>
+      </footer>
+
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const roleBtns = document.querySelectorAll('.role-btn');
+      const comercioFields = document.getElementById('comercio-fields');
+      const ollaFields = document.getElementById('olla-fields');
+      const nameLabel = document.getElementById('name-label');
+
+      roleBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const role = btn.getAttribute('data-role');
+          roleBtns.forEach((b) => {
+            const active = b === btn;
+            b.setAttribute('aria-pressed', String(active));
+            b.classList.toggle('bg-primary', active);
+            b.classList.toggle('text-on-primary', active);
+            b.classList.toggle('neu-primary', active);
+            b.classList.toggle('bg-surface', !active);
+            b.classList.toggle('text-on-surface', !active);
+            b.classList.toggle('neu-raised-sm', !active);
+          });
+          comercioFields.hidden = role !== 'comercio';
+          ollaFields.hidden = role !== 'olla';
+          nameLabel.textContent = role === 'olla' ? 'Nombre del representante' : 'Nombre completo';
+        });
+      });
+
+      document.getElementById('register-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const msg = document.getElementById('reg-msg');
+        msg.textContent = 'Cuenta creada · Bienvenido a Yapamas';
+        msg.hidden = false;
+      });
+    })();
+  </script>
+
+
+</body></html>

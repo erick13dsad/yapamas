@@ -1,0 +1,312 @@
+<!DOCTYPE html><html lang="es"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yapamas — Catálogo Ciudadano (Mobile)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="3faa9d436ec97e6a===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#006666',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#A2F0EF',
+        'on-primary-container': '#002020',
+        'secondary': '#F1F2F5',
+        'on-secondary': '#1E2938',
+        'surface': '#E7E5E4',
+        'on-surface': '#1E2938',
+        'surface-variant': '#DCD9D7',
+        'on-surface-variant': '#474746',
+        'outline': '#ACABAA',
+        'outline-variant': '#C8C6C5',
+        'success': '#00A63D',
+        'on-success': '#1E2938',
+        'warning': '#FE9900',
+        'on-warning': '#1E2938',
+        'danger': '#FF2157',
+        'on-danger': '#1D1D1D',
+        'info': '#096969',
+        'on-info': '#FFFFFF',
+        'shadow-light': '#FFFFFF',
+        'shadow-dark': '#C4C1BF',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '20px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'code': ['"Red Hat Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '30px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['13px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'code-md': ['13px', { lineHeight: '18px', letterSpacing: '0.3px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;family=Instrument+Sans:wght@400;600;700&amp;family=Red+Hat+Mono:wght@500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    .neu-raised { box-shadow: -5px -5px 10px rgba(255,255,255,0.85), 5px 5px 10px rgba(178,173,169,0.55); }
+    .neu-raised-sm { box-shadow: -3px -3px 6px rgba(255,255,255,0.85), 3px 3px 6px rgba(178,173,169,0.50); }
+    .neu-inset { box-shadow: inset 3px 3px 6px rgba(178,173,169,0.55), inset -3px -3px 6px rgba(255,255,255,0.85); }
+    .neu-primary { box-shadow: -3px -3px 8px rgba(255,255,255,0.75), 3px 3px 8px rgba(0,50,50,0.35); }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col pb-24">
+
+    <!-- Mobile Header -->
+    <header class="sticky top-0 z-30 bg-surface border-b border-outline-variant">
+      <div class="px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-sm">
+        <div class="flex items-center gap-gutter-sm">
+          <div class="w-10 h-10 rounded bg-primary text-on-primary flex items-center justify-center neu-primary">
+            <span class="material-symbols-outlined text-title-lg" aria-hidden="true">eco</span>
+          </div>
+          <div class="flex flex-col">
+            <span class="font-headline text-title-md text-on-surface" data-design-text-token="title-md">Yapamas</span>
+            <span class="font-body text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Surquillo · 3 km</span>
+          </div>
+        </div>
+
+        <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Ver mapa de comercios" class="w-11 h-11 inline-flex items-center justify-center rounded-full bg-surface text-on-surface neu-raised-sm hover:text-primary focus-visible:outline-2 focus-visible:outline-primary">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">map</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Mobile Content -->
+    <main class="flex-1 px-gutter-md py-gutter-md flex flex-col gap-gutter-md">
+
+      <!-- Headline -->
+      <section class="flex flex-col gap-gutter-xs">
+        <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" class="font-display text-display-lg-mobile text-on-surface text-balance" data-design-text-token="display-lg-mobile">
+          Rescata alimentos hoy
+        </h1>
+        <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" class="font-body text-body-md text-on-surface-variant text-pretty" data-design-text-token="body-md">
+          Excedentes frescos con recogida directa en tienda.
+        </p>
+      </section>
+
+      <!-- Inset Search -->
+      <label data-component-id="input-field-icon" data-component-type="input-field" data-component-variant="with-icon" class="flex flex-col gap-gutter-xs w-full">
+        <span class="sr-only">Buscar alimentos</span>
+        <div class="relative flex items-center">
+          <span class="material-symbols-outlined absolute left-3 text-on-surface-variant text-title-lg pointer-events-none" aria-hidden="true">search</span>
+          <input id="mobile-search" type="search" placeholder="Pan, menú, frutas, Surquillo..." class="w-full min-h-[44px] pl-10 pr-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary">
+        </div>
+      </label>
+
+      <!-- Scrollable Filter Chips -->
+      <div class="flex items-center gap-gutter-sm overflow-x-auto py-gutter-xs" role="group" aria-label="Categorías">
+        <button data-filter="todos" data-component-id="chip-filter-selected" data-component-type="chip" data-component-variant="filter" aria-pressed="true" type="button" class="m-chip shrink-0 min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-primary text-on-primary font-label text-label-lg neu-raised-sm">
+          <span data-design-text-token="label-lg">Todos</span>
+        </button>
+        <button data-filter="panaderia" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="m-chip shrink-0 min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-surface text-on-surface font-label text-label-lg neu-raised-sm">
+          <span data-design-text-token="label-lg">Panadería</span>
+        </button>
+        <button data-filter="frutas" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="m-chip shrink-0 min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-surface text-on-surface font-label text-label-lg neu-raised-sm">
+          <span data-design-text-token="label-lg">Frutas</span>
+        </button>
+        <button data-filter="comidas" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="m-chip shrink-0 min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-surface text-on-surface font-label text-label-lg neu-raised-sm">
+          <span data-design-text-token="label-lg">Comidas</span>
+        </button>
+        <button data-filter="lacteos" data-component-id="chip-action" data-component-type="chip" data-component-variant="action" aria-pressed="false" type="button" class="m-chip shrink-0 min-h-[40px] px-gutter-md py-gutter-xs rounded-full bg-surface text-on-surface font-label text-label-lg neu-raised-sm">
+          <span data-design-text-token="label-lg">Lácteos</span>
+        </button>
+      </div>
+
+      <!-- Cards Stack -->
+      <section aria-label="Ofertas disponibles" class="grid grid-cols-1 gap-gutter-lg">
+
+        <!-- Card 1 -->
+        <article data-category="panaderia" data-title="Pack Pan Francés Panadería El Trigal Surquillo" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="m-card p-gutter-md rounded-md bg-surface neu-raised flex flex-col gap-gutter-sm">
+          <div class="relative rounded overflow-hidden">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrCmrT2CY9If55R-dGBpr6_DM3i_uFzRDRsVEOktiKh8eDt8K36eonlKDlUyxOqWYYCCbE79erdEu_Q6nyTUC5eE51WpCgmE5KkRzekouN6wlbSF6Yxf4DE6H73bzxQGxTb8OYvER5VSnSDkS1mi1U01CKt-TizGpp6zIiZSWx3TMQ506H0qhUX1F4WVjifBGsNSTnI1ZjHmiS3j21_7AEfECmWUGLhNcERkEb7-AXlh1wkw9A" alt="Pack de pan francés recién horneado" class="w-full h-40 object-cover" data-stitch-original-src="0df1868142c2ef59===../../images/pan_frances.jpg">
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="absolute top-2 left-2 h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums">
+              <span data-design-text-token="code-md">-50%</span>
+            </span>
+            <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="absolute top-2 right-2 h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm">
+              <span data-design-text-token="label-sm">6 disp.</span>
+            </span>
+          </div>
+          <header class="flex flex-col gap-gutter-xs">
+            <h2 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Pack Pan Francés (12 u.)</h2>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Panadería El Trigal · Surquillo (0.6 km)</p>
+          </header>
+          <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-outline-variant">
+            <div class="flex items-baseline gap-gutter-sm">
+              <span class="font-title text-title-lg text-primary tabular-nums" data-design-text-token="title-lg">S/ 7.50</span>
+              <span class="font-body text-body-md text-on-surface-variant line-through tabular-nums" data-design-text-token="body-md">S/ 15.00</span>
+            </div>
+            <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">19:00–21:00</span>
+          </div>
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full min-h-[44px] px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary">
+            <span data-design-text-token="label-lg">Reservar ahora</span>
+          </button>
+        </article>
+
+        <!-- Card 2 -->
+        <article data-category="frutas" data-title="Canasta Frutas Puesto La Merced Surquillo" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="m-card p-gutter-md rounded-md bg-surface neu-raised flex flex-col gap-gutter-sm">
+          <div class="relative rounded overflow-hidden">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDDU5fvVoFidheuofW0gQEbHSfHl930dja7Z20fXoTbh661vJjOFbmLx4qyfsA0H4kxGJsbxF5NdB06itX195wS1INh90qI09TM0RRZoFlLUV1gT9zUytmdT0HHNY9ipuzGQ5HuAuv52Dz9J-h79B5m1T8fyWDt0F8aW9Z5mVtQiESKEKORo_wA3FEtPBj1SYco3CmGlAzQIebZP-AztMpVmjwb05ZToKnJyNFpdATLmZU_e5Iq" alt="Canasta de frutas frescas de estación" class="w-full h-40 object-cover" data-stitch-original-src="144ad0145fa2f214===../../images/canasta_frutas.jpg">
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="absolute top-2 left-2 h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums">
+              <span data-design-text-token="code-md">-50%</span>
+            </span>
+            <span data-component-id="badge-success" data-component-type="badge" data-component-variant="success" role="status" class="absolute top-2 right-2 h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm">
+              <span data-design-text-token="label-sm">4 disp.</span>
+            </span>
+          </div>
+          <header class="flex flex-col gap-gutter-xs">
+            <h2 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Canasta Frutas (2 kg)</h2>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Puesto La Merced · Mercado N° 1 (0.9 km)</p>
+          </header>
+          <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-outline-variant">
+            <div class="flex items-baseline gap-gutter-sm">
+              <span class="font-title text-title-lg text-primary tabular-nums" data-design-text-token="title-lg">S/ 9.00</span>
+              <span class="font-body text-body-md text-on-surface-variant line-through tabular-nums" data-design-text-token="body-md">S/ 18.00</span>
+            </div>
+            <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">18:30–20:30</span>
+          </div>
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full min-h-[44px] px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary">
+            <span data-design-text-token="label-lg">Reservar ahora</span>
+          </button>
+        </article>
+
+        <!-- Card 3 -->
+        <article data-category="comidas" data-title="Menú Criollo Arroz con Pollo Doña Meche Miraflores" data-component-id="card-action" data-component-type="card" data-component-variant="action" class="m-card p-gutter-md rounded-md bg-surface neu-raised flex flex-col gap-gutter-sm">
+          <div class="relative rounded overflow-hidden">
+            <img src="https://lh3.googleusercontent.com/aida/ALJJyrDBS1ANfl1EVXAPNF6_Czs2myHK1cF3y-MbqpW2ARRAEto110AKBherpq7WKmXDgVn2oCYYL5OGslTBYfYNjGmPErp01eQr-mWrg71ixI5CuP90QAICAXNyjdJ_PetQx2Qog1t5sdHdE06Ai05bVQRPm9lUZ38xeMh9CnnYui3R5Z0tASagCpUGcdeIkRrGA93jUus7zBfBgdscXoH2MapqLPUST5_ZklEFmdA9hmnnzDOsNlE" alt="Menú criollo de arroz con pollo" class="w-full h-40 object-cover" data-stitch-original-src="edb5cb219b5b3966===../../images/menu_criollo.jpg">
+            <span data-component-id="badge-numeric" data-component-type="badge" data-component-variant="numeric" role="status" class="absolute top-2 left-2 h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums">
+              <span data-design-text-token="code-md">-55%</span>
+            </span>
+            <span data-component-id="badge-warning" data-component-type="badge" data-component-variant="warning" role="status" class="absolute top-2 right-2 h-7 inline-flex items-center px-gutter-sm rounded-full bg-warning text-on-warning font-label text-label-sm">
+              <span data-design-text-token="label-sm">Últimas 3 u.</span>
+            </span>
+          </div>
+          <header class="flex flex-col gap-gutter-xs">
+            <h2 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Menú Criollo: Arroz c/ Pollo</h2>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Cocina Doña Meche · Miraflores (1.4 km)</p>
+          </header>
+          <div class="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-outline-variant">
+            <div class="flex items-baseline gap-gutter-sm">
+              <span class="font-title text-title-lg text-primary tabular-nums" data-design-text-token="title-lg">S/ 10.00</span>
+              <span class="font-body text-body-md text-on-surface-variant line-through tabular-nums" data-design-text-token="body-md">S/ 22.00</span>
+            </div>
+            <span class="font-code text-code-md text-on-surface-variant tabular-nums" data-design-text-token="code-md">16:00–18:00</span>
+          </div>
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="w-full min-h-[44px] px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary">
+            <span data-design-text-token="label-lg">Reservar ahora</span>
+          </button>
+        </article>
+
+      </section>
+    </main>
+
+    <!-- Sticky Bottom Navigation -->
+    <nav aria-label="Navegación móvil" class="fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-outline-variant px-gutter-md py-gutter-xs">
+      <div class="grid grid-cols-4 gap-gutter-xs">
+        <a href="#catalogo" aria-current="page" class="min-h-[48px] rounded bg-surface text-primary neu-inset flex flex-col items-center justify-center gap-gutter-xs">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">storefront</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Catálogo</span>
+        </a>
+        <a href="#mapa" class="min-h-[48px] rounded bg-surface text-on-surface flex flex-col items-center justify-center gap-gutter-xs">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">map</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Mapa</span>
+        </a>
+        <a href="#reservas" class="min-h-[48px] rounded bg-surface text-on-surface flex flex-col items-center justify-center gap-gutter-xs">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">receipt_long</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Reservas</span>
+        </a>
+        <a href="#perfil" class="min-h-[48px] rounded bg-surface text-on-surface flex flex-col items-center justify-center gap-gutter-xs">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">person</span>
+          <span class="font-label text-label-sm" data-design-text-token="label-sm">Perfil</span>
+        </a>
+      </div>
+    </nav>
+
+  </div>
+
+  <script>
+    (function () {
+      const search = document.getElementById('mobile-search');
+      const chips = document.querySelectorAll('.m-chip');
+      const cards = document.querySelectorAll('.m-card');
+      let activeCat = 'todos';
+
+      function filterCards() {
+        const q = search.value.trim().toLowerCase();
+        cards.forEach((c) => {
+          const matchCat = activeCat === 'todos' || c.getAttribute('data-category') === activeCat;
+          const matchQ = !q || c.getAttribute('data-title').toLowerCase().includes(q);
+          c.hidden = !(matchCat && matchQ);
+        });
+      }
+
+      chips.forEach((chip) => {
+        chip.addEventListener('click', () => {
+          activeCat = chip.getAttribute('data-filter');
+          chips.forEach((c) => {
+            const sel = c === chip;
+            c.setAttribute('aria-pressed', String(sel));
+            c.classList.toggle('bg-primary', sel);
+            c.classList.toggle('text-on-primary', sel);
+            c.classList.toggle('bg-surface', !sel);
+            c.classList.toggle('text-on-surface', !sel);
+          });
+          filterCards();
+        });
+      });
+
+      search.addEventListener('input', filterCards);
+    })();
+  </script>
+
+
+</body></html>
