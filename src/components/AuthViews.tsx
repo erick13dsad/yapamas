@@ -1,8 +1,13 @@
 import type { User as FirebaseUser } from 'firebase/auth';
 import React, { useState } from 'react';
-import { LIMA_DISTRICTS, MIDIS_OLLAS_MOCK } from '../data/mockData';
-import type { RegisterProfileInput } from '../services/yapamasFirestore';
-import type { MidisOllaRecord } from '../types/yapamas';
+import { LIMA_DISTRICTS } from '../data/mockData';
+import {
+  lookupMidisOllaByCode,
+  searchMidisOllasByDistrict,
+  type RegisterProfileInput,
+} from '../services/yapamasFirestore';
+import type { MidisLookupResult, MidisOllaRecord } from '../types/yapamas';
+import { normalizeMidisText } from '../utils/midisSanitizer';
 
 interface AuthViewsProps {
   firebaseUser: FirebaseUser | null;
@@ -33,10 +38,12 @@ export function AuthViews({
   const [bizRubro, setBizRubro] = useState('');
   const [bizAddress, setBizAddress] = useState('');
 
-  // Olla común fields
+  // Olla común fields (live Firestore MIDIS registry validation)
   const [ollaCodeInput, setOllaCodeInput] = useState('');
   const [ollaNameInput, setOllaNameInput] = useState('');
-  const [matchedOlla, setMatchedOlla] = useState<MidisOllaRecord | null>(null);
+  const [searchingPadron, setSearchingPadron] = useState(false);
+  const [lookupResult, setLookupResult] = useState<MidisLookupResult | null>(null);
+  const [districtMatches, setDistrictMatches] = useState<MidisOllaRecord[]>([]);
   const [representativeConfirmed, setRepresentativeConfirmed] = useState(false);
 
   const handleGoogleClick = async () => {
@@ -55,32 +62,76 @@ export function AuthViews({
     }
   };
 
-  const handleSearchOllaPadron = () => {
-    setLocalError(null);
-    const codeNorm = ollaCodeInput.trim().toUpperCase();
-    const nameNorm = ollaNameInput.trim().toLowerCase();
-
-    let found = MIDIS_OLLAS_MOCK.find((o) => o.codigo_olla_comun.toUpperCase() === codeNorm);
-    if (!found && nameNorm) {
-      found = MIDIS_OLLAS_MOCK.find(
-        (o) =>
-          o.nombre.toLowerCase().includes(nameNorm) &&
-          o.distrito.toLowerCase() === district.toLowerCase()
-      );
+  const syncDistrictOption = (midisDistrict: string) => {
+    const norm = normalizeMidisText(midisDistrict);
+    const matchedOption = LIMA_DISTRICTS.find((d) => normalizeMidisText(d.name) === norm);
+    if (matchedOption) {
+      setDistrict(matchedOption.name);
     }
+  };
 
-    if (!found) {
-      setMatchedOlla(null);
-      setLocalError(
-        'No encontramos ese código ACTIVO en el padrón de muestra. Prueba con OC-150141-042 o OC-150141-089.'
-      );
+  const handleSearchByCode = async (overrideCode?: string) => {
+    const codeToCheck = (overrideCode ?? ollaCodeInput).trim();
+    setLocalError(null);
+    setRepresentativeConfirmed(false);
+    setDistrictMatches([]);
+
+    if (!codeToCheck) {
+      setLookupResult(null);
+      setLocalError('Ingresa tu código de olla común MIDIS (ej. X1501410001).');
       return;
     }
 
-    setMatchedOlla(found);
-    setOllaNameInput(found.nombre);
-    setDistrict(found.distrito);
+    setSearchingPadron(true);
+    try {
+      const result = await lookupMidisOllaByCode(codeToCheck);
+      setLookupResult(result);
+      if (result.record) {
+        setOllaCodeInput(result.record.codigo_olla_comun);
+        setOllaNameInput(result.record.nombre);
+        syncDistrictOption(result.record.distrito);
+      }
+    } catch (err) {
+      setLookupResult(null);
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : 'No pudimos consultar el padrón MIDIS en Firestore.'
+      );
+    } finally {
+      setSearchingPadron(false);
+    }
   };
+
+  const handleSearchByDistrictName = async () => {
+    setLocalError(null);
+    setLookupResult(null);
+    setRepresentativeConfirmed(false);
+    setSearchingPadron(true);
+    try {
+      const matches = await searchMidisOllasByDistrict(district, ollaNameInput);
+      setDistrictMatches(matches);
+      if (matches.length === 0) {
+        setLocalError(
+          `No encontramos ollas activas en ${district} con ese nombre. Verifica el distrito o busca por código exacto.`
+        );
+      }
+    } catch (err) {
+      setDistrictMatches([]);
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : 'No pudimos buscar en el padrón MIDIS de este distrito.'
+      );
+    } finally {
+      setSearchingPadron(false);
+    }
+  };
+
+  const canSubmitOlla =
+    lookupResult?.status === 'available' &&
+    Boolean(lookupResult.record) &&
+    representativeConfirmed;
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,12 +139,15 @@ export function AuthViews({
     setLocalError(null);
 
     if (regRole === 'olla') {
-      if (!matchedOlla) {
-        setLocalError('Primero busca tu código de olla común en el padrón.');
+      if (!lookupResult || lookupResult.status !== 'available' || !lookupResult.record) {
+        setLocalError(
+          lookupResult?.message ||
+            'Debes validar un código ACTIVO y disponible en el padrón MIDIS antes de continuar.'
+        );
         return;
       }
       if (!representativeConfirmed) {
-        setLocalError('Debes confirmar la declaración de representación para continuar.');
+        setLocalError('Debes confirmar la declaración de representante para continuar.');
         return;
       }
     }
@@ -109,11 +163,8 @@ export function AuthViews({
         comercioNombre: regRole === 'comercio' ? bizName : undefined,
         comercioRubro: regRole === 'comercio' ? bizRubro : undefined,
         comercioDireccion: regRole === 'comercio' ? bizAddress : undefined,
-        ollaCodigo: regRole === 'olla' ? matchedOlla?.codigo_olla_comun : undefined,
-        ollaNombre: regRole === 'olla' ? matchedOlla?.nombre : undefined,
-        ollaDireccion: regRole === 'olla' ? matchedOlla?.direccion : undefined,
-        ollaUbigeo: regRole === 'olla' ? matchedOlla?.ubigeo : undefined,
-        ollaBeneficiarios: regRole === 'olla' ? matchedOlla?.beneficiarios_padron : undefined,
+        ollaCodigo: regRole === 'olla' ? lookupResult?.record?.codigo_olla_comun : undefined,
+        declaracionRepresentante: regRole === 'olla' ? representativeConfirmed : undefined,
       });
     } catch (err) {
       setLocalError(
@@ -322,7 +373,7 @@ export function AuthViews({
             </div>
           )}
 
-          {/* Olla Común Extra Fields */}
+          {/* Olla Común Extra Fields (MIDIS Registry Verification) */}
           {regRole === 'olla' && (
             <div className="flex flex-col gap-gutter-sm">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
@@ -334,65 +385,152 @@ export function AuthViews({
                     <input
                       type="text"
                       value={ollaCodeInput}
-                      onChange={(e) => setOllaCodeInput(e.target.value)}
-                      placeholder="Ej. OC-150141-042"
-                      className="flex-1 min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-code text-code-md focus:ring-2 focus:ring-primary"
+                      onChange={(e) => {
+                        setOllaCodeInput(e.target.value);
+                        setLookupResult(null);
+                        setRepresentativeConfirmed(false);
+                      }}
+                      placeholder="Ej. X1501410001"
+                      maxLength={40}
+                      className="flex-1 min-w-0 min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-code text-code-md focus:ring-2 focus:ring-primary"
                     />
                     <button
                       type="button"
-                      onClick={handleSearchOllaPadron}
-                      className="min-h-[44px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary shrink-0"
+                      disabled={searchingPadron}
+                      onClick={() => void handleSearchByCode()}
+                      className="min-h-[44px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary shrink-0 disabled:opacity-60"
                     >
-                      Buscar
+                      {searchingPadron ? '...' : 'Validar'}
                     </button>
                   </div>
                 </label>
 
                 <label className="flex flex-col gap-gutter-xs">
                   <span className="font-label text-label-lg text-on-surface">
-                    Nombre de la organización
+                    Buscar por nombre y distrito
                   </span>
-                  <input
-                    type="text"
-                    value={ollaNameInput}
-                    onChange={(e) => setOllaNameInput(e.target.value)}
-                    placeholder="Ej. Olla Común Santa Rosa"
-                    className="min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary"
-                  />
+                  <div className="flex gap-gutter-xs">
+                    <input
+                      type="text"
+                      value={ollaNameInput}
+                      onChange={(e) => setOllaNameInput(e.target.value)}
+                      placeholder="Ej. Mujeres Unidas"
+                      className="flex-1 min-w-0 min-h-[44px] px-gutter-md py-gutter-sm rounded bg-surface text-on-surface placeholder:text-on-surface-variant border-0 neu-inset font-body text-body-md focus:ring-2 focus:ring-primary"
+                    />
+                    <button
+                      type="button"
+                      disabled={searchingPadron}
+                      onClick={() => void handleSearchByDistrictName()}
+                      className="min-h-[44px] px-gutter-sm rounded bg-surface text-primary font-label text-label-sm neu-raised-sm shrink-0 disabled:opacity-60"
+                    >
+                      Buscar
+                    </button>
+                  </div>
                 </label>
               </div>
 
-              {matchedOlla ? (
+              {/* District search helper results */}
+              {districtMatches.length > 0 && (
+                <div className="p-gutter-sm rounded bg-surface neu-inset flex flex-col gap-gutter-xs max-h-48 overflow-y-auto">
+                  <span className="font-label text-label-sm text-on-surface-variant">
+                    Selecciona tu olla común en {district} para validar su código:
+                  </span>
+                  {districtMatches.map((item) => {
+                    const claimed = Boolean(item.reclamado_por_uid);
+                    const revoked = Boolean(item.revocada_por_admin);
+                    return (
+                      <button
+                        key={item.codigo_olla_comun}
+                        type="button"
+                        onClick={() => void handleSearchByCode(item.codigo_olla_comun)}
+                        className="w-full text-left p-gutter-xs rounded bg-surface neu-raised-sm flex items-center justify-between gap-gutter-sm hover:text-primary"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-title text-label-lg text-on-surface truncate">
+                            {item.nombre}
+                          </p>
+                          <p className="font-code text-label-sm text-on-surface-variant">
+                            {item.codigo_olla_comun} · Ubigeo {item.ubigeo} ·{' '}
+                            {item.beneficiarios_padron} benef.
+                          </p>
+                        </div>
+                        <span
+                          className={`h-6 px-gutter-xs rounded-full font-label text-label-sm inline-flex items-center shrink-0 ${
+                            claimed || revoked
+                              ? 'bg-danger text-on-danger'
+                              : 'bg-success text-on-success'
+                          }`}
+                        >
+                          {revoked ? 'Revocado' : claimed ? 'Reclamado' : 'Disponible'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Validation result card */}
+              {lookupResult ? (
                 <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-sm">
                   <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
                     <span className="font-title text-title-md text-on-surface">
-                      {matchedOlla.nombre}
+                      {lookupResult.record?.nombre || 'Resultado de búsqueda'}
                     </span>
-                    <span className="h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm">
-                      Validada con el padrón · {matchedOlla.estado}
+                    <span
+                      className={`h-7 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm ${
+                        lookupResult.status === 'available'
+                          ? 'bg-success text-on-success'
+                          : 'bg-danger text-on-danger'
+                      }`}
+                    >
+                      {lookupResult.status === 'available'
+                        ? 'Validada con el padrón · ACTIVO'
+                        : lookupResult.status === 'already_claimed'
+                        ? 'Código ya reclamado'
+                        : lookupResult.status === 'revoked'
+                        ? 'Código revocado'
+                        : lookupResult.status === 'inactive'
+                        ? 'Olla INACTIVA'
+                        : 'No encontrada'}
                     </span>
                   </div>
-                  <p className="font-body text-body-md text-on-surface-variant">
-                    {matchedOlla.distrito} · {matchedOlla.beneficiarios_padron} beneficiarios ·{' '}
-                    {matchedOlla.direccion}
-                  </p>
-                  <label className="flex items-start gap-gutter-sm pt-gutter-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={representativeConfirmed}
-                      onChange={(e) => setRepresentativeConfirmed(e.target.checked)}
-                      className="mt-1 rounded border-outline text-primary focus:ring-primary"
-                    />
-                    <span className="font-body text-body-md text-on-surface">
-                      ¿Confirmas que eres representante de esta olla común? Esta declaración quedará
-                      registrada.
-                    </span>
-                  </label>
+
+                  {lookupResult.record && (
+                    <p className="font-body text-body-md text-on-surface-variant">
+                      Código{' '}
+                      <strong className="font-code text-primary">
+                        {lookupResult.record.codigo_olla_comun}
+                      </strong>{' '}
+                      · Ubigeo{' '}
+                      <strong className="font-code">{lookupResult.record.ubigeo}</strong> ·{' '}
+                      {lookupResult.record.distrito} · {lookupResult.record.beneficiarios_padron}{' '}
+                      beneficiarios
+                      {lookupResult.record.direccion ? ` · ${lookupResult.record.direccion}` : ''}
+                    </p>
+                  )}
+
+                  {lookupResult.status === 'available' ? (
+                    <label className="flex items-start gap-gutter-sm pt-gutter-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={representativeConfirmed}
+                        onChange={(e) => setRepresentativeConfirmed(e.target.checked)}
+                        className="mt-1 rounded border-outline text-primary focus:ring-primary"
+                      />
+                      <span className="font-body text-body-md text-on-surface">
+                        ¿Confirmas que eres representante de esta olla común? Esta declaración
+                        quedará registrada y bloqueará el código para evitar duplicados.
+                      </span>
+                    </label>
+                  ) : (
+                    <p className="font-label text-label-sm text-danger">{lookupResult.message}</p>
+                  )}
                 </div>
               ) : (
                 <p className="font-body text-label-sm text-on-surface-variant p-gutter-sm rounded bg-surface neu-inset">
-                  Ingresa tu código MIDIS (ej. OC-150141-042 o OC-150141-089) y pulsa Buscar. La
-                  importación del padrón completo de 2,175 ollas se conecta en Etapa 3.
+                  Ingresa tu código oficial MIDIS (ej. <span className="font-code">X1501410001</span>{' '}
+                  en Surquillo o <span className="font-code">X1501030004</span> en Ate) y pulsa
+                  Validar, o busca por nombre en tu distrito.
                 </p>
               )}
             </div>
@@ -406,7 +544,7 @@ export function AuthViews({
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || (regRole === 'olla' && !canSubmitOlla)}
             className="w-full min-h-[48px] mt-gutter-xs px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-60"
           >
             <span>{submitting ? 'Guardando cuenta...' : 'Crear cuenta y entrar'}</span>

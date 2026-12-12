@@ -2,6 +2,7 @@ import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -29,12 +30,20 @@ import type {
   FoodCategory,
   ImpactMetrics,
   ManagedEntity,
+  MidisLookupResult,
+  MidisOllaRecord,
+  MidisPadronStats,
   PublicationMode,
   Reservation,
   SurplusItem,
   UserProfile,
   UserRole,
 } from '../types/yapamas';
+import {
+  normalizeMidisCode,
+  normalizeMidisText,
+  normalizeUbigeoString,
+} from '../utils/midisSanitizer';
 
 export interface BusinessRecord {
   id: string;
@@ -94,12 +103,161 @@ function clampStr(value: string, max: number, fallback = ''): string {
 }
 
 function getDistrictCoords(district: string): { lat: number; lng: number; ubigeo: string } {
-  const match = LIMA_DISTRICTS.find(
-    (d) => d.name.toLowerCase() === district.trim().toLowerCase()
-  );
+  const normTarget = normalizeMidisText(district);
+  const match = LIMA_DISTRICTS.find((d) => normalizeMidisText(d.name) === normTarget);
   return match
-    ? { lat: match.lat, lng: match.lng, ubigeo: match.ubigeo }
+    ? { lat: match.lat, lng: match.lng, ubigeo: String(match.ubigeo) }
     : { lat: -12.1118, lng: -77.0125, ubigeo: '150141' };
+}
+
+export function mapMidisPadronDoc(
+  docId: string,
+  data: Record<string, unknown>
+): MidisOllaRecord {
+  const codigo = normalizeMidisCode(data.codigo_olla_comun ?? docId);
+  const ubigeo = normalizeUbigeoString(data.ubigeo ?? '150141');
+  return {
+    codigo_olla_comun: codigo,
+    nombre: String(data.nombre ?? 'Olla Común'),
+    nombre_normalizado: data.nombre_normalizado ? String(data.nombre_normalizado) : undefined,
+    distrito: String(data.distrito ?? 'Lima'),
+    distrito_normalizado: data.distrito_normalizado ? String(data.distrito_normalizado) : undefined,
+    departamento: data.departamento ? String(data.departamento) : 'LIMA',
+    provincia: data.provincia ? String(data.provincia) : 'LIMA',
+    direccion: String(data.direccion ?? ''),
+    ubigeo,
+    estado: data.estado === 'INACTIVO' ? 'INACTIVO' : 'ACTIVO',
+    beneficiarios_padron: Math.max(1, Number(data.beneficiarios_padron ?? 1)),
+    lat: typeof data.lat === 'number' ? data.lat : null,
+    lng: typeof data.lng === 'number' ? data.lng : null,
+    ubicacion_aproximada: Boolean(data.ubicacion_aproximada ?? true),
+    fuente: data.fuente ? String(data.fuente) : 'Padrón MIDIS',
+    importado_en: data.importado_en ? String(data.importado_en) : undefined,
+    reclamado_por_uid:
+      typeof data.reclamado_por_uid === 'string' && data.reclamado_por_uid.length > 0
+        ? data.reclamado_por_uid
+        : null,
+    revocada_por_admin: Boolean(data.revocada_por_admin ?? false),
+  };
+}
+
+export async function lookupMidisOllaByCode(rawCode: string): Promise<MidisLookupResult> {
+  const code = normalizeMidisCode(rawCode);
+  if (code.length < 3) {
+    return {
+      status: 'not_found',
+      record: null,
+      message: 'Ingresa un código MIDIS válido (ej. X1501410001).',
+    };
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'midis_ollas_padron', code));
+    if (!snap.exists()) {
+      return {
+        status: 'not_found',
+        record: null,
+        message:
+          'No encontramos ese código en el padrón MIDIS de Firestore. Verifica el código o solicita al administrador importar el padrón.',
+      };
+    }
+
+    const record = mapMidisPadronDoc(snap.id, snap.data());
+
+    if (record.estado !== 'ACTIVO') {
+      return {
+        status: 'inactive',
+        record,
+        message: 'Esta olla común figura como INACTIVA en el padrón MIDIS y no puede registrarse.',
+      };
+    }
+
+    if (record.revocada_por_admin) {
+      return {
+        status: 'revoked',
+        record,
+        message:
+          'Este código fue revocado por administración. Solicita revisión al administrador para rehabilitarlo.',
+      };
+    }
+
+    if (record.reclamado_por_uid) {
+      return {
+        status: 'already_claimed',
+        record,
+        message:
+          'Este código ya fue reclamado por otra cuenta. No se permiten registros duplicados con el mismo código MIDIS.',
+      };
+    }
+
+    return {
+      status: 'available',
+      record,
+      message: 'Olla común ACTIVA y disponible para vinculación con el padrón MIDIS.',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `midis_ollas_padron/${code}`);
+  }
+}
+
+export async function searchMidisOllasByDistrict(
+  district: string,
+  nameQuery = ''
+): Promise<MidisOllaRecord[]> {
+  const normDistrict = normalizeMidisText(district);
+  if (!normDistrict) return [];
+
+  try {
+    const q = query(
+      collection(db, 'midis_ollas_padron'),
+      where('estado', '==', 'ACTIVO'),
+      where('distrito_normalizado', '==', normDistrict),
+      limit(60)
+    );
+    const snap = await getDocs(q);
+    const normName = normalizeMidisText(nameQuery);
+
+    const results: MidisOllaRecord[] = [];
+    snap.forEach((d) => {
+      const rec = mapMidisPadronDoc(d.id, d.data());
+      if (
+        !normName ||
+        normalizeMidisText(rec.nombre).includes(normName) ||
+        rec.codigo_olla_comun.includes(normName)
+      ) {
+        results.push(rec);
+      }
+    });
+    return results.slice(0, 15);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'midis_ollas_padron');
+  }
+}
+
+export async function loadMidisPadronStats(): Promise<MidisPadronStats> {
+  try {
+    const colRef = collection(db, 'midis_ollas_padron');
+    const [totalCountSnap, claimedCountSnap, revokedCountSnap, sampleSnap] = await Promise.all([
+      getCountFromServer(colRef),
+      getCountFromServer(query(colRef, where('reclamado_por_uid', '!=', null))),
+      getCountFromServer(query(colRef, where('revocada_por_admin', '==', true))),
+      getDocs(query(colRef, where('estado', '==', 'ACTIVO'), limit(8))),
+    ]);
+
+    const sample: MidisOllaRecord[] = [];
+    sampleSnap.forEach((d) => {
+      sample.push(mapMidisPadronDoc(d.id, d.data()));
+    });
+
+    return {
+      totalImported: totalCountSnap.data().count,
+      totalClaimed: claimedCountSnap.data().count,
+      totalRevoked: revokedCountSnap.data().count,
+      sample,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'midis_ollas_padron');
+  }
 }
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -248,13 +406,119 @@ export interface RegisterProfileInput {
   comercioRubro?: string;
   comercioDireccion?: string;
   ollaCodigo?: string;
-  ollaNombre?: string;
-  ollaDireccion?: string;
-  ollaUbigeo?: string;
-  ollaBeneficiarios?: number;
+  declaracionRepresentante?: boolean;
 }
 
 export async function registerUserProfileInFirestore(input: RegisterProfileInput): Promise<void> {
+  if (input.rol === 'organizacion') {
+    if (!input.declaracionRepresentante) {
+      throw new Error('Debes confirmar la declaración de representante para registrar la olla común.');
+    }
+
+    const codigoOlla = normalizeMidisCode(input.ollaCodigo);
+    if (codigoOlla.length < 3) {
+      throw new Error('Ingresa y valida un código oficial de olla común del padrón MIDIS.');
+    }
+
+    const padronRef = doc(db, 'midis_ollas_padron', codigoOlla);
+    const orgRef = doc(db, 'organizations', input.uid);
+    const userRef = doc(db, 'users', input.uid);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const [padronSnap, existingOrgSnap] = await Promise.all([
+          tx.get(padronRef),
+          tx.get(orgRef),
+        ]);
+
+        if (!padronSnap.exists()) {
+          throw new Error(
+            'El código ingresado no existe en el padrón MIDIS de Firestore. Verifica el código o solicita al administrador importar el padrón.'
+          );
+        }
+
+        if (existingOrgSnap.exists()) {
+          throw new Error('Tu cuenta ya tiene una organización registrada.');
+        }
+
+        const p = padronSnap.data();
+        if (String(p.estado) !== 'ACTIVO') {
+          throw new Error('Esta olla común no está ACTIVA en el padrón MIDIS.');
+        }
+
+        if (Boolean(p.revocada_por_admin)) {
+          throw new Error('Este código fue revocado por administración y se encuentra bloqueado.');
+        }
+
+        if (typeof p.reclamado_por_uid === 'string' && p.reclamado_por_uid.length > 0) {
+          throw new Error(
+            'Este código de olla común ya fue reclamado por otra cuenta. No se permiten registros duplicados.'
+          );
+        }
+
+        const oficialCodigo = normalizeMidisCode(p.codigo_olla_comun ?? codigoOlla);
+        const oficialUbigeo = normalizeUbigeoString(p.ubigeo);
+        const oficialDistrito = clampStr(String(p.distrito || input.distrito), 80, input.distrito);
+        const oficialNombre = clampStr(String(p.nombre || 'Olla Común'), 160, 'Olla Común');
+        const oficialDireccion = clampStr(
+          String(p.direccion || `${oficialDistrito}, Lima Metropolitana`),
+          250,
+          `${oficialDistrito}, Lima Metropolitana`
+        );
+        const fallbackCoords = getDistrictCoords(oficialDistrito);
+        const lat =
+          typeof p.lat === 'number' && p.lat >= -13.0 && p.lat <= -11.0
+            ? p.lat
+            : fallbackCoords.lat;
+        const lng =
+          typeof p.lng === 'number' && p.lng >= -78.0 && p.lng <= -76.0
+            ? p.lng
+            : fallbackCoords.lng;
+
+        // 1. Atomically lock the MIDIS registry code to this representative UID
+        tx.update(padronRef, {
+          reclamado_por_uid: input.uid,
+          reclamado_en: serverTimestamp(),
+        });
+
+        // 2. Create organization profile with string codigo_olla_comun & string ubigeo
+        tx.set(orgRef, {
+          owner_uid: input.uid,
+          codigo_olla_comun: oficialCodigo,
+          nombre: oficialNombre,
+          distrito: oficialDistrito,
+          direccion: oficialDireccion,
+          ubigeo: oficialUbigeo,
+          beneficiarios_padron: Math.max(1, Math.min(5000, Number(p.beneficiarios_padron || 1))),
+          lat,
+          lng,
+          declaracion_representante: true,
+          fecha_declaracion: serverTimestamp(),
+          estado: 'ACTIVO',
+          actualizado_en: serverTimestamp(),
+        });
+
+        // 3. Create user account linked to the organization
+        tx.set(userRef, {
+          uid: input.uid,
+          nombre: clampStr(input.nombre, 120, 'Representante'),
+          email: clampStr(input.email, 160, 'usuario@yapamas.pe'),
+          rol: 'organizacion',
+          distrito: oficialDistrito,
+          estado: 'ACTIVO',
+          creado_en: serverTimestamp(),
+          actualizado_en: serverTimestamp(),
+        });
+      });
+      return;
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
+        handleFirestoreError(error, OperationType.WRITE, `midis_ollas_padron/${codigoOlla}`);
+      }
+      throw error;
+    }
+  }
+
   const coords = getDistrictCoords(input.distrito);
   const batch = writeBatch(db);
 
@@ -287,32 +551,6 @@ export async function registerUserProfileInFirestore(input: RegisterProfileInput
       ubicacion_confirmada: true,
       estado: 'ACTIVO',
       creado_en: serverTimestamp(),
-      actualizado_en: serverTimestamp(),
-    });
-  }
-
-  if (input.rol === 'organizacion') {
-    const orgRef = doc(db, 'organizations', input.uid);
-    batch.set(orgRef, {
-      owner_uid: input.uid,
-      codigo_olla_comun: clampStr(input.ollaCodigo || 'OC-150141-042', 40, 'OC-150141-042').replace(
-        /[^a-zA-Z0-9_-]/g,
-        ''
-      ),
-      nombre: clampStr(input.ollaNombre || 'Olla Común Santa Rosa', 120, 'Olla Común'),
-      distrito: clampStr(input.distrito, 80, 'Surquillo'),
-      direccion: clampStr(
-        input.ollaDireccion || `AA.HH. Villa Victoria, ${input.distrito}`,
-        200,
-        input.distrito
-      ),
-      ubigeo: (input.ollaUbigeo || coords.ubigeo).padEnd(6, '0').slice(0, 6),
-      beneficiarios_padron: Math.max(1, Math.min(5000, Number(input.ollaBeneficiarios || 85))),
-      lat: coords.lat,
-      lng: coords.lng,
-      declaracion_representante: true,
-      fecha_declaracion: serverTimestamp(),
-      estado: 'ACTIVO',
       actualizado_en: serverTimestamp(),
     });
   }
@@ -993,20 +1231,26 @@ export async function loadAdminManagedEntities(): Promise<ManagedEntity[]> {
         type: 'COMERCIO',
         district: String(b.distrito),
         codeOrRuc: String(b.rubro),
+        ownerUid: String(b.owner_uid || d.id),
         status: b.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
         detail: String(b.direccion),
       });
     });
     orgSnap.forEach((d) => {
       const o = d.data();
+      const codigo = normalizeMidisCode(o.codigo_olla_comun);
+      const ubigeo = normalizeUbigeoString(o.ubigeo);
       list.push({
         id: `organizations:${d.id}`,
         name: String(o.nombre),
         type: 'ORGANIZACION',
         district: String(o.distrito),
-        codeOrRuc: String(o.codigo_olla_comun),
+        codeOrRuc: codigo,
+        codigoOllaComun: codigo,
+        ubigeo,
+        ownerUid: String(o.owner_uid || d.id),
         status: o.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
-        detail: `${Number(o.beneficiarios_padron || 0)} beneficiarios · Validada con el padrón`,
+        detail: `${Number(o.beneficiarios_padron || 0)} beneficiarios · Ubigeo ${ubigeo} · Declaración registrada`,
       });
     });
 
@@ -1022,12 +1266,95 @@ export async function toggleManagedEntityStatusInFirestore(
 ): Promise<void> {
   const [colName, docId] = compositeId.split(':');
   if (!colName || !docId || (colName !== 'businesses' && colName !== 'organizations')) return;
+
   try {
-    await updateDoc(doc(db, colName, docId), {
+    const entityRef = doc(db, colName, docId);
+    const entitySnap = await getDoc(entityRef);
+    if (!entitySnap.exists()) return;
+
+    const data = entitySnap.data();
+    const ownerUid = String(data.owner_uid || docId);
+    const userRef = doc(db, 'users', ownerUid);
+    const userSnap = await getDoc(userRef);
+
+    const batch = writeBatch(db);
+    batch.update(entityRef, {
       estado: nextStatus,
       actualizado_en: serverTimestamp(),
     });
+
+    if (userSnap.exists()) {
+      batch.update(userRef, {
+        estado: nextStatus,
+        actualizado_en: serverTimestamp(),
+      });
+    }
+
+    if (colName === 'organizations' && data.codigo_olla_comun) {
+      const codigo = normalizeMidisCode(data.codigo_olla_comun);
+      const padronRef = doc(db, 'midis_ollas_padron', codigo);
+      const padronSnap = await getDoc(padronRef);
+      if (padronSnap.exists()) {
+        batch.update(padronRef, {
+          revocada_por_admin: nextStatus === 'REVOCADO',
+        });
+      }
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${colName}/${docId}`);
+  }
+}
+
+/**
+ * Admin-only action: revokes the current organization account (if provided) and
+ * releases the MIDIS code in `midis_ollas_padron` so a verified replacement
+ * representative can claim it again.
+ */
+export async function releaseMidisCodeClaimInFirestore(
+  rawCode: string,
+  orgDocId?: string
+): Promise<void> {
+  const codigo = normalizeMidisCode(rawCode);
+  if (codigo.length < 3) return;
+
+  try {
+    const padronRef = doc(db, 'midis_ollas_padron', codigo);
+    const padronSnap = await getDoc(padronRef);
+    if (!padronSnap.exists()) {
+      throw new Error(`El código ${codigo} no existe en el padrón MIDIS importado.`);
+    }
+
+    const batch = writeBatch(db);
+    batch.update(padronRef, {
+      reclamado_por_uid: null,
+      reclamado_en: null,
+      revocada_por_admin: false,
+    });
+
+    if (orgDocId) {
+      const orgRef = doc(db, 'organizations', orgDocId);
+      const orgSnap = await getDoc(orgRef);
+      if (orgSnap.exists()) {
+        batch.update(orgRef, {
+          estado: 'REVOCADO',
+          actualizado_en: serverTimestamp(),
+        });
+        const ownerUid = String(orgSnap.data().owner_uid || orgDocId);
+        const userRef = doc(db, 'users', ownerUid);
+        const userSnap = await getDoc(userRef);
+        if (userSnap.exists()) {
+          batch.update(userRef, {
+            estado: 'REVOCADO',
+            actualizado_en: serverTimestamp(),
+          });
+        }
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `midis_ollas_padron/${codigo}`);
   }
 }

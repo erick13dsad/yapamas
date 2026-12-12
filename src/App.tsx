@@ -10,6 +10,7 @@ import { MerchantPanelView } from './components/MerchantPanelView';
 import { OllaPanelView } from './components/OllaPanelView';
 import { ReservationsView } from './components/ReservationsView';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { importMidisPadronInBatches } from './services/midisPadronImporter';
 import {
   type BusinessRecord,
   cancelReservationTransaction,
@@ -17,12 +18,15 @@ import {
   createManualPublicationInFirestore,
   loadAdminManagedEntities,
   loadImpactSummary,
+  loadMidisPadronStats,
   loadUserProfileBundle,
+  lookupMidisOllaByCode,
   type ManualPublicationInput,
   mapPublicationDocToSurplusItem,
   mapReservationDoc,
   type RegisterProfileInput,
   registerUserProfileInFirestore,
+  releaseMidisCodeClaimInFirestore,
   reservePublicationTransaction,
   seedSamplePublicationsInFirestore,
   signInWithGoogle,
@@ -34,6 +38,8 @@ import type {
   AppRoute,
   ImpactMetrics,
   ManagedEntity,
+  MidisImportProgress,
+  MidisPadronStats,
   Reservation,
   SurplusItem,
   UserProfile,
@@ -83,6 +89,8 @@ export default function App() {
 
   const [managedEntities, setManagedEntities] = useState<ManagedEntity[]>([]);
   const [loadingEntities, setLoadingEntities] = useState(false);
+  const [padronStats, setPadronStats] = useState<MidisPadronStats | null>(null);
+  const [loadingPadron, setLoadingPadron] = useState(false);
 
   const refreshProfileBundle = useCallback(async (uid: string, resetRoute = false) => {
     setLoadingProfile(true);
@@ -120,6 +128,7 @@ export default function App() {
         setMerchantOwnPublications([]);
         setReservations([]);
         setManagedEntities([]);
+        setPadronStats(null);
       }
     });
     return unsubscribe;
@@ -231,6 +240,17 @@ export default function App() {
     }
   }, [authReady, firebaseUser, isAdmin]);
 
+  const refreshPadronStats = useCallback(async () => {
+    if (!authReady || !firebaseUser || !isAdmin) return;
+    setLoadingPadron(true);
+    try {
+      const stats = await loadMidisPadronStats();
+      setPadronStats(stats);
+    } finally {
+      setLoadingPadron(false);
+    }
+  }, [authReady, firebaseUser, isAdmin]);
+
   useEffect(() => {
     if (!authReady || !firebaseUser || !profile) return;
     if (route === 'impacto' || route === 'admin') {
@@ -238,8 +258,18 @@ export default function App() {
     }
     if (route === 'admin' && isAdmin) {
       void refreshManagedEntities();
+      void refreshPadronStats();
     }
-  }, [authReady, firebaseUser, profile, route, isAdmin, refreshImpact, refreshManagedEntities]);
+  }, [
+    authReady,
+    firebaseUser,
+    profile,
+    route,
+    isAdmin,
+    refreshImpact,
+    refreshManagedEntities,
+    refreshPadronStats,
+  ]);
 
   // Derived collections
   const catalogItems = useMemo(
@@ -334,7 +364,27 @@ export default function App() {
     nextStatus: 'ACTIVO' | 'REVOCADO'
   ) => {
     await toggleManagedEntityStatusInFirestore(entityId, nextStatus);
-    await refreshManagedEntities();
+    await Promise.all([refreshManagedEntities(), refreshPadronStats()]);
+    if (profile) {
+      await refreshProfileBundle(profile.uid, false);
+    }
+  };
+
+  const handleImportMidisPadron = async (onProgress: (progress: MidisImportProgress) => void) => {
+    const result = await importMidisPadronInBatches({
+      isAdmin,
+      onProgress,
+    });
+    await refreshPadronStats();
+    return result;
+  };
+
+  const handleReleaseMidisCode = async (codigo: string, orgDocId?: string) => {
+    await releaseMidisCodeClaimInFirestore(codigo, orgDocId);
+    await Promise.all([refreshManagedEntities(), refreshPadronStats()]);
+    if (profile) {
+      await refreshProfileBundle(profile.uid, false);
+    }
   };
 
   // Loading state while auth/profile resolves
@@ -454,7 +504,12 @@ export default function App() {
           impact={impact}
           entities={managedEntities}
           loading={loadingEntities}
+          padronStats={padronStats}
+          loadingPadron={loadingPadron}
           onToggleEntityStatus={handleToggleEntityStatus}
+          onImportMidisPadron={handleImportMidisPadron}
+          onLookupMidisCode={lookupMidisOllaByCode}
+          onReleaseMidisCode={handleReleaseMidisCode}
         />
       )}
     </AppShell>

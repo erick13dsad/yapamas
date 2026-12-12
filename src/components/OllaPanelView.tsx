@@ -26,9 +26,10 @@ export function OllaPanelView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const ollaCode = user.ollaCodigo || 'OC-150141-042';
+  const ollaCode = user.ollaCodigo || 'Sin código';
   const ollaName = user.ollaNombre || 'Olla Común';
-  const beneficiaries = user.ollaBeneficiarios || 85;
+  const beneficiaries = user.ollaBeneficiarios || 0;
+  const isRevoked = user.estado === 'REVOCADO';
   const deliveredCount = historyReservations.length;
   const activeIds = new Set(activeReservations.map((r) => r.itemId));
 
@@ -217,16 +218,20 @@ export function OllaPanelView({
                         </span>
                         <button
                           type="button"
-                          disabled={soldOut || alreadyMine || busy}
+                          disabled={soldOut || alreadyMine || busy || isRevoked}
                           onClick={() => void handleReserve(don)}
                           className={`w-full sm:w-auto min-h-[44px] px-gutter-lg rounded font-label text-label-lg disabled:opacity-60 ${
-                            soldOut || alreadyMine
+                            isRevoked
+                              ? 'bg-danger text-on-danger'
+                              : soldOut || alreadyMine
                               ? 'bg-success text-on-success'
                               : 'bg-primary text-on-primary neu-primary hover:brightness-110'
                           }`}
                         >
                           <span>
-                            {busy
+                            {isRevoked
+                              ? 'Acceso revocado'
+                              : busy
                               ? 'Reservando...'
                               : alreadyMine
                               ? 'Reservada por ti'

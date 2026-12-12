@@ -85,15 +85,50 @@ export interface Reservation {
 export interface MidisOllaRecord {
   codigo_olla_comun: string;
   nombre: string;
+  nombre_normalizado?: string;
   distrito: string;
+  distrito_normalizado?: string;
+  departamento?: string;
+  provincia?: string;
   direccion: string;
   ubigeo: string;
   estado: 'ACTIVO' | 'INACTIVO';
   beneficiarios_padron: number;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
   ubicacion_aproximada: boolean;
-  claimedByUid?: string;
+  fuente?: string;
+  importado_en?: string;
+  reclamado_por_uid?: string | null;
+  revocada_por_admin?: boolean;
+}
+
+export type MidisLookupStatus =
+  | 'available'
+  | 'already_claimed'
+  | 'revoked'
+  | 'inactive'
+  | 'not_found';
+
+export interface MidisLookupResult {
+  status: MidisLookupStatus;
+  record: MidisOllaRecord | null;
+  message: string;
+}
+
+export interface MidisImportProgress {
+  completedBatches: number;
+  totalBatches: number;
+  importedDocs: number;
+  totalDocs: number;
+  currentBatchSize: number;
+}
+
+export interface MidisPadronStats {
+  totalImported: number;
+  totalClaimed: number;
+  totalRevoked: number;
+  sample: MidisOllaRecord[];
 }
 
 export interface AiDetectedItemDraft {
@@ -128,6 +163,9 @@ export interface ManagedEntity {
   type: 'COMERCIO' | 'ORGANIZACION';
   district: string;
   codeOrRuc: string;
+  ubigeo?: string;
+  codigoOllaComun?: string;
+  ownerUid?: string;
   status: 'ACTIVO' | 'REVOCADO';
   detail: string;
 }

@@ -75,9 +75,9 @@ service cloud.firestore {
         && data.keys().hasOnly(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
         && data.owner_uid is string && isValidId(data.owner_uid)
         && data.codigo_olla_comun is string && data.codigo_olla_comun.size() >= 3 && data.codigo_olla_comun.size() <= 40 && data.codigo_olla_comun.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 160
         && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
-        && data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 200
+        && data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 250
         && data.ubigeo is string && data.ubigeo.size() == 6 && data.ubigeo.matches('^[0-9]{6}$')
         && data.beneficiarios_padron is number && data.beneficiarios_padron >= 1 && data.beneficiarios_padron <= 5000
         && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
@@ -86,6 +86,44 @@ service cloud.firestore {
         && data.fecha_declaracion is timestamp
         && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
         && data.actualizado_en is timestamp;
+    }
+
+    function isValidMidisOlla(data, ollaCode) {
+      return data.keys().hasAll([
+          'codigo_olla_comun', 'nombre', 'nombre_normalizado', 'direccion',
+          'departamento', 'provincia', 'distrito', 'distrito_normalizado',
+          'ubigeo', 'estado', 'beneficiarios_padron', 'lat', 'lng',
+          'ubicacion_aproximada', 'fuente', 'importado_en',
+          'reclamado_por_uid', 'reclamado_en', 'revocada_por_admin'
+        ])
+        && data.keys().hasOnly([
+          'codigo_olla_comun', 'nombre', 'nombre_normalizado', 'direccion',
+          'departamento', 'provincia', 'distrito', 'distrito_normalizado',
+          'ubigeo', 'estado', 'beneficiarios_padron', 'lat', 'lng',
+          'ubicacion_aproximada', 'fuente', 'importado_en',
+          'reclamado_por_uid', 'reclamado_en', 'revocada_por_admin'
+        ])
+        && data.codigo_olla_comun is string && data.codigo_olla_comun == ollaCode
+        && data.codigo_olla_comun.size() >= 3 && data.codigo_olla_comun.size() <= 40
+        && data.codigo_olla_comun.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 160
+        && data.nombre_normalizado is string && data.nombre_normalizado.size() >= 1 && data.nombre_normalizado.size() <= 160
+        && data.direccion is string && data.direccion.size() <= 250
+        && data.departamento is string && data.departamento.size() >= 1 && data.departamento.size() <= 60
+        && data.provincia is string && data.provincia.size() >= 1 && data.provincia.size() <= 60
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.distrito_normalizado is string && data.distrito_normalizado.size() >= 1 && data.distrito_normalizado.size() <= 80
+        && data.ubigeo is string && data.ubigeo.size() == 6 && data.ubigeo.matches('^[0-9]{6}$')
+        && data.estado is string && data.estado in ['ACTIVO', 'INACTIVO']
+        && data.beneficiarios_padron is number && data.beneficiarios_padron >= 1 && data.beneficiarios_padron <= 5000
+        && (data.lat == null || (data.lat is number && data.lat >= -13.0 && data.lat <= -11.0))
+        && (data.lng == null || (data.lng is number && data.lng >= -78.0 && data.lng <= -76.0))
+        && data.ubicacion_aproximada is bool
+        && data.fuente is string && data.fuente.size() >= 1 && data.fuente.size() <= 80
+        && data.importado_en is string && data.importado_en.size() >= 4 && data.importado_en.size() <= 40
+        && (data.reclamado_por_uid == null || (data.reclamado_por_uid is string && isValidId(data.reclamado_por_uid)))
+        && (data.reclamado_en == null || data.reclamado_en is timestamp)
+        && data.revocada_por_admin is bool;
     }
 
     function isValidPublication(data) {
@@ -197,6 +235,48 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // --- Collection: midis_ollas_padron ---
+    match /midis_ollas_padron/{ollaCode} {
+      // Official MIDIS directory records contain no personal PII; signed-in users can look up codes
+      allow get: if isSignedIn() && isValidId(ollaCode);
+      allow list: if isSignedIn() && (resource.data.estado == 'ACTIVO' || isAdmin());
+
+      allow create: if isAdmin()
+        && isValidId(ollaCode)
+        && isValidMidisOlla(incoming(), ollaCode);
+
+      allow update: if isVerifiedUser()
+        && isValidId(ollaCode)
+        && isValidMidisOlla(incoming(), ollaCode)
+        && incoming().codigo_olla_comun == existing().codigo_olla_comun
+        && (
+          // Tier 1: Admin re-import, revocation, or releasing a claimed code
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'nombre', 'nombre_normalizado', 'direccion', 'departamento', 'provincia',
+              'distrito', 'distrito_normalizado', 'ubigeo', 'estado', 'beneficiarios_padron',
+              'lat', 'lng', 'ubicacion_aproximada', 'fuente', 'importado_en',
+              'reclamado_por_uid', 'reclamado_en', 'revocada_por_admin'
+            ])
+          ) ||
+          // Tier 2: Verified representative atomically claims an unclaimed, active, non-revoked code
+          (
+            existing().estado == 'ACTIVO'
+            && existing().reclamado_por_uid == null
+            && existing().revocada_por_admin == false
+            && incoming().reclamado_por_uid == request.auth.uid
+            && incoming().reclamado_en == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reclamado_por_uid', 'reclamado_en'])
+            && existsAfter(/databases/$(database)/documents/organizations/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/organizations/$(request.auth.uid)).data.codigo_olla_comun == ollaCode
+            && getAfter(/databases/$(database)/documents/organizations/$(request.auth.uid)).data.declaracion_representante == true
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(ollaCode);
+    }
+
     // --- Collection: users (PII strictly isolated) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -209,7 +289,11 @@ service cloud.firestore {
         && incoming().rol in ['ciudadano', 'comercio', 'organizacion']
         && incoming().estado == 'ACTIVO'
         && incoming().creado_en == request.time
-        && incoming().actualizado_en == request.time;
+        && incoming().actualizado_en == request.time
+        && (
+          incoming().rol != 'organizacion' ||
+          existsAfter(/databases/$(database)/documents/organizations/$(userId))
+        );
 
       allow update: if isVerifiedUser()
         && isValidId(userId)
@@ -261,17 +345,30 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && isValidId(orgId)
+        && orgId == request.auth.uid
         && isValidOrganization(incoming())
         && incoming().owner_uid == request.auth.uid
         && incoming().estado == 'ACTIVO'
         && incoming().fecha_declaracion == request.time
-        && incoming().actualizado_en == request.time;
+        && incoming().actualizado_en == request.time
+        && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun))
+            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.estado == 'ACTIVO'
+            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.reclamado_por_uid == null
+            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.revocada_por_admin == false
+            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.ubigeo == incoming().ubigeo
+            && getAfter(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.reclamado_por_uid == request.auth.uid
+          )
+        );
 
       allow update: if isVerifiedUser()
         && isValidId(orgId)
         && isValidOrganization(incoming())
         && incoming().owner_uid == existing().owner_uid
         && incoming().codigo_olla_comun == existing().codigo_olla_comun
+        && incoming().ubigeo == existing().ubigeo
         && incoming().fecha_declaracion == existing().fecha_declaracion
         && incoming().actualizado_en == request.time
         && (
@@ -410,6 +507,15 @@ service cloud.firestore {
         && incoming().estado == 'CONFIRMED'
         && incoming().creado_en == request.time
         && incoming().actualizado_en == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.estado == 'ACTIVO'
+        && (
+          incoming().tipo != 'ORGANIZACION' ||
+          (
+            exists(/databases/$(database)/documents/organizations/$(request.auth.uid))
+            && get(/databases/$(database)/documents/organizations/$(request.auth.uid)).data.estado == 'ACTIVO'
+          )
+        )
         && exists(/databases/$(database)/documents/publications/$(incoming().publication_id))
         && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.owner_uid == incoming().owner_uid
         && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.modalidad == incoming().modalidad

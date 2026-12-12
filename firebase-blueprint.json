@@ -42,9 +42,9 @@
       "properties": {
         "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "codigo_olla_comun": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 160 },
         "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "direccion": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "direccion": { "type": "string", "minLength": 1, "maxLength": 250 },
         "ubigeo": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
         "beneficiarios_padron": { "type": "number" },
         "lat": { "type": "number" },
@@ -55,6 +55,49 @@
         "actualizado_en": { "type": "string", "format": "date-time" }
       },
       "required": ["owner_uid", "codigo_olla_comun", "nombre", "distrito", "direccion", "ubigeo", "beneficiarios_padron", "lat", "lng", "declaracion_representante", "fecha_declaracion", "estado", "actualizado_en"]
+    },
+    "MidisOllaPadron": {
+      "title": "MidisOllaPadron",
+      "description": "Registro oficial del padrón MIDIS de ollas comunes en Lima Metropolitana. Documento identificado por codigo_olla_comun (string) con ubigeo siempre como string.",
+      "type": "object",
+      "properties": {
+        "codigo_olla_comun": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "nombre_normalizado": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "direccion": { "type": "string", "minLength": 0, "maxLength": 250 },
+        "departamento": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "provincia": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "distrito_normalizado": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ubigeo": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[0-9]{6}$" },
+        "estado": { "type": "string", "enum": ["ACTIVO", "INACTIVO"] },
+        "beneficiarios_padron": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "ubicacion_aproximada": { "type": "boolean" },
+        "fuente": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "importado_en": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "reclamado_por_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reclamado_en": { "type": "string", "format": "date-time" },
+        "revocada_por_admin": { "type": "boolean" }
+      },
+      "required": [
+        "codigo_olla_comun",
+        "nombre",
+        "nombre_normalizado",
+        "direccion",
+        "departamento",
+        "provincia",
+        "distrito",
+        "distrito_normalizado",
+        "ubigeo",
+        "estado",
+        "beneficiarios_padron",
+        "ubicacion_aproximada",
+        "fuente",
+        "importado_en",
+        "revocada_por_admin"
+      ]
     },
     "Publication": {
       "title": "Publication",
@@ -158,6 +201,10 @@
     "/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/Organization" },
       "description": "Ollas comunes validadas y vinculadas a su representante."
+    },
+    "/midis_ollas_padron/{codigo_olla_comun}": {
+      "schema": { "$ref": "#/entities/MidisOllaPadron" },
+      "description": "Padrón oficial MIDIS de 2,175 ollas comunes de Lima Metropolitana (importación exclusiva admin, reclamo atómico único por código)."
     },
     "/publications/{publicationId}": {
       "schema": { "$ref": "#/entities/Publication" },
