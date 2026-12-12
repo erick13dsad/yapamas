@@ -1,5 +1,5 @@
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AppShell } from './components/AppShell';
@@ -7,39 +7,60 @@ import { AuthViews } from './components/AuthViews';
 import { CitizenCatalogView } from './components/CitizenCatalogView';
 import { ImpactView } from './components/ImpactView';
 import { MerchantPanelView } from './components/MerchantPanelView';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { OllaPanelView } from './components/OllaPanelView';
+import { ProfileView } from './components/ProfileView';
 import { PublicationDetailView } from './components/PublicationDetailView';
 import { ReservationsView } from './components/ReservationsView';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { GMP_QUOTA_DOCS_URL } from './services/googleMapsClient';
 import { importMidisPadronInBatches } from './services/midisPadronImporter';
+import {
+  mapNotificationDoc,
+  markAllNotificationsAsReadInFirestore,
+  markNotificationAsReadInFirestore,
+  notifyDonationPublishedOnServer,
+  notifyPublicationEventOnServer,
+  notifyReservationEventOnServer,
+} from './services/notificationsClient';
+import { adminRevokeOrRestoreRoleOnServer } from './services/roleApiClient';
 import {
   type BusinessRecord,
   cancelReservationTransaction,
+  confirmOrganizationLocationInFirestore,
   confirmPickupTransaction,
   createManualPublicationInFirestore,
+  ensureNotificationDirectoriesSynced,
   getPublicPublicationById,
+  loadActiveOrganizationsDirectoryForMap,
   loadAdminManagedEntities,
   loadImpactSummary,
   loadMidisPadronStats,
+  loadPublicBusinessesForMap,
   loadRecentAiLogs,
   loadUserProfileBundle,
   lookupMidisOllaByCode,
   type ManualPublicationInput,
+  type MapBusinessPin,
+  type MapOrganizationPin,
   mapPublicationDocToSurplusItem,
   mapReservationDoc,
-  type RegisterProfileInput,
-  registerUserProfileInFirestore,
+  migrateLegacyUserRolesInFirestore,
+  type OrganizationRecord,
+  type RegisterCitizenInput,
+  registerCitizenProfileInFirestore,
   releaseMidisCodeClaimInFirestore,
   reservePublicationTransaction,
   seedSamplePublicationsInFirestore,
   signInWithGoogle,
   signOutUser,
-  switchAdminActiveRole,
   syncPublicProjectionsForSignedInUser,
-  toggleManagedEntityStatusInFirestore,
+  updateBasicCitizenProfileInFirestore,
+  updatePublicationStatusByMerchant,
 } from './services/yapamasFirestore';
 import type {
   AiLogRecord,
+  AppNotification,
   AppRoute,
   ImpactMetrics,
   ManagedEntity,
@@ -84,6 +105,9 @@ function parsePathname(rawPathname: string): ParsedLocation {
   if (cleaned === '/registro') {
     return { route: 'registro', publicationId: null, pathname: '/registro' };
   }
+  if (cleaned === '/perfil') {
+    return { route: 'perfil', publicationId: null, pathname: '/perfil' };
+  }
   if (cleaned === '/mis-reservas') {
     return { route: 'reservas', publicationId: null, pathname: '/mis-reservas' };
   }
@@ -108,6 +132,8 @@ function pathForRoute(route: AppRoute, publicationId?: string | null): string {
       return '/';
     case 'publicacion':
       return publicationId ? `/publicacion/${encodeURIComponent(publicationId)}` : '/';
+    case 'perfil':
+      return '/perfil';
     case 'login':
       return '/login';
     case 'registro':
@@ -126,10 +152,17 @@ function pathForRoute(route: AppRoute, publicationId?: string | null): string {
 }
 
 function defaultPathForRole(role: UserRole): string {
-  if (role === 'comercio') return '/comercio';
+  if (role === 'empresa') return '/comercio';
   if (role === 'organizacion') return '/organizacion';
   if (role === 'admin') return '/admin';
   return '/';
+}
+
+function primaryRoleForAccount(profile: UserProfile, isAdmin: boolean): UserRole {
+  if (isAdmin) return 'admin';
+  if (profile.roles.includes('empresa')) return 'empresa';
+  if (profile.roles.includes('organizacion')) return 'organizacion';
+  return 'ciudadano';
 }
 
 function isPublicRoute(route: AppRoute): boolean {
@@ -143,9 +176,9 @@ function isPublicRoute(route: AppRoute): boolean {
 
 function canRoleAccessRoute(route: AppRoute, profile: UserProfile, isAdmin: boolean): boolean {
   if (isPublicRoute(route)) return true;
-  if (route === 'reservas' || route === 'impacto') return true;
-  if (route === 'comercio') return profile.rol === 'comercio';
-  if (route === 'olla') return profile.rol === 'organizacion';
+  if (route === 'perfil' || route === 'reservas' || route === 'impacto') return true;
+  if (route === 'comercio') return profile.estado === 'ACTIVO' && profile.roles.includes('empresa');
+  if (route === 'olla') return profile.estado === 'ACTIVO' && profile.roles.includes('organizacion');
   if (route === 'admin') return isAdmin;
   return false;
 }
@@ -162,7 +195,12 @@ export default function App() {
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [business, setBusiness] = useState<BusinessRecord | null>(null);
+  const [organization, setOrganization] = useState<OrganizationRecord | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [activeViewRole, setActiveViewRole] = useState<UserRole>('ciudadano');
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(
+    () => Boolean(typeof window !== 'undefined' && window.__gmpQuotaExceeded)
+  );
 
   // Pending action preserved across login / onboarding
   const [pendingAction, setPendingAction] = useState<PendingProtectedAction | null>(null);
@@ -199,7 +237,27 @@ export default function App() {
   const [aiLogs, setAiLogs] = useState<AiLogRecord[]>([]);
   const [loadingAiLogs, setLoadingAiLogs] = useState(false);
 
+  // Real-time notifications inbox filtered by destino_uid + activeViewRole
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  // Map layers: public businesses & active organizations directory
+  const [mapBusinesses, setMapBusinesses] = useState<MapBusinessPin[]>([]);
+  const [mapOrganizations, setMapOrganizations] = useState<MapOrganizationPin[]>([]);
+
   const hasSyncedProjectionRef = useRef<string | null>(null);
+  const hasSyncedDirectoriesRef = useRef<string | null>(null);
+
+  // Compute strictly granted roles (NEVER includes roles the user does not have)
+  const grantedRoles = useMemo<UserRole[]>(() => {
+    if (!profile) return [];
+    const list: UserRole[] = [...profile.roles];
+    if (isAdmin && !list.includes('admin')) {
+      list.push('admin');
+    }
+    return list;
+  }, [profile, isAdmin]);
 
   const navigateToPath = useCallback((nextPath: string, replace = false) => {
     const normalized = nextPath || '/';
@@ -222,12 +280,20 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // Listen for Case A Google Maps Demo Key quota exceeded events
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
   const refreshProfileBundle = useCallback(async (uid: string) => {
     setLoadingProfile(true);
     try {
       const bundle = await loadUserProfileBundle(uid);
       setProfile(bundle.profile);
-      setBusiness(bundle.business);
+      setBusiness(bundle.business?.estado === 'ACTIVO' ? bundle.business : null);
+      setOrganization(bundle.organization?.estado === 'ACTIVO' ? bundle.organization : null);
       setIsAdmin(bundle.isAdmin);
       return bundle;
     } catch (err) {
@@ -240,6 +306,29 @@ export default function App() {
     }
   }, []);
 
+  // Keep activeViewRole strictly inside grantedRoles (if a role is revoked by admin, immediately drop back to ciudadano!)
+  useEffect(() => {
+    if (!profile) {
+      setActiveViewRole('ciudadano');
+      return;
+    }
+    if (!grantedRoles.includes(activeViewRole)) {
+      setActiveViewRole(primaryRoleForAccount(profile, isAdmin));
+    }
+  }, [profile, isAdmin, grantedRoles, activeViewRole]);
+
+  // Keep activeViewRole synchronized with explicit panel routes
+  useEffect(() => {
+    if (!profile) return;
+    if (route === 'comercio' && grantedRoles.includes('empresa')) {
+      setActiveViewRole('empresa');
+    } else if (route === 'olla' && grantedRoles.includes('organizacion')) {
+      setActiveViewRole('organizacion');
+    } else if (route === 'admin' && grantedRoles.includes('admin')) {
+      setActiveViewRole('admin');
+    }
+  }, [route, profile, grantedRoles]);
+
   // 1. Firebase Auth state listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -251,19 +340,41 @@ export default function App() {
         void refreshProfileBundle(fbUser.uid);
       } else {
         hasSyncedProjectionRef.current = null;
+        hasSyncedDirectoriesRef.current = null;
         setProfile(null);
         setBusiness(null);
+        setOrganization(null);
         setIsAdmin(false);
+        setActiveViewRole('ciudadano');
         setAuthPublications([]);
         setMerchantOwnPublications([]);
         setReservations([]);
         setManagedEntities([]);
         setPadronStats(null);
         setAiLogs([]);
+        setNotifications([]);
+        setNotificationsOpen(false);
       }
     });
     return unsubscribe;
   }, [refreshProfileBundle]);
+
+  // 1b. Live Firestore listener on users/{uid} so admin role revocation takes effect immediately in active sessions
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const unsubscribe = onSnapshot(
+      doc(db, 'users', firebaseUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          void refreshProfileBundle(firebaseUser.uid);
+        }
+      },
+      (err) => {
+        console.warn('User profile live listener warning:', err);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, firebaseUser, refreshProfileBundle]);
 
   // 2. Public real-time catalog listener (works WITHOUT session; reads ONLY AVAILABLE public_publications)
   useEffect(() => {
@@ -323,10 +434,10 @@ export default function App() {
     };
   }, [route, parsedLoc.publicationId, publicCatalogItems, authPublications, profile?.distrito]);
 
-  // 4. Silent backfill of pre-existing Etapa 2 publications into public_publications when merchant/admin logs in
+  // 4. Silent backfill of pre-existing publications into public_publications when empresa/admin logs in
   useEffect(() => {
     if (!authReady || !firebaseUser || !profile) return;
-    if (!isAdmin && profile.rol !== 'comercio') return;
+    if (!isAdmin && !profile.roles.includes('empresa')) return;
     if (hasSyncedProjectionRef.current === profile.uid) return;
     hasSyncedProjectionRef.current = profile.uid;
     void syncPublicProjectionsForSignedInUser(profile.uid, isAdmin);
@@ -343,11 +454,16 @@ export default function App() {
       limit(50)
     );
 
+    const orgOrigin =
+      organization && Number.isFinite(organization.lat) && Number.isFinite(organization.lng)
+        ? { lat: organization.lat, lng: organization.lng }
+        : null;
+
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
         const mapped = snapshot.docs.map((d) =>
-          mapPublicationDocToSurplusItem(d.id, d.data(), profile.distrito)
+          mapPublicationDocToSurplusItem(d.id, d.data(), profile.distrito, orgOrigin)
         );
         setAuthPublications(mapped);
         setLoadingAuthPublications(false);
@@ -359,11 +475,11 @@ export default function App() {
     );
 
     return unsubscribe;
-  }, [authReady, firebaseUser, profile]);
+  }, [authReady, firebaseUser, profile, organization]);
 
-  // 6. Merchant's own publications listener
+  // 6. Empresa's own publications listener (ONLY when user actually has 'empresa' role)
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile || profile.rol !== 'comercio') {
+    if (!authReady || !firebaseUser || !profile || !profile.roles.includes('empresa')) {
       setMerchantOwnPublications([]);
       return;
     }
@@ -393,11 +509,12 @@ export default function App() {
     return unsubscribe;
   }, [authReady, firebaseUser, profile]);
 
-  // 7. Role-scoped reservations listener (authenticated only)
+  // 7. View-scoped reservations listener (authenticated only)
   useEffect(() => {
     if (!authReady || !firebaseUser || !profile) return;
 
-    const field = profile.rol === 'comercio' ? 'owner_uid' : 'solicitante_uid';
+    const viewingAsEmpresa = activeViewRole === 'empresa' && profile.roles.includes('empresa');
+    const field = viewingAsEmpresa ? 'owner_uid' : 'solicitante_uid';
     const q = query(collection(db, 'reservations'), where(field, '==', profile.uid), limit(50));
 
     const unsubscribe = onSnapshot(
@@ -412,7 +529,52 @@ export default function App() {
     );
 
     return unsubscribe;
-  }, [authReady, firebaseUser, profile]);
+  }, [authReady, firebaseUser, profile, activeViewRole]);
+
+  // 7b. Real-time notifications listener filtered by destino_uid AND activeViewRole
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile) {
+      setNotifications([]);
+      setLoadingNotifications(false);
+      return;
+    }
+
+    setLoadingNotifications(true);
+    const q = query(
+      collection(db, 'notifications'),
+      where('destino_uid', '==', profile.uid),
+      where('rol_destino', '==', activeViewRole),
+      limit(50)
+    );
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const mapped = snapshot.docs
+          .map((d) => mapNotificationDoc(d.id, d.data()))
+          .sort((a, b) => b.creadaEnMs - a.creadaEnMs);
+        setNotifications(mapped);
+        setLoadingNotifications(false);
+      },
+      (error) => {
+        setLoadingNotifications(false);
+        console.warn('Notifications listener warning:', error);
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, firebaseUser, profile, activeViewRole]);
+
+  // 7c. Ensure admin_recipients & organizations_directory projections stay synced
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile) return;
+    const isOrg = profile.roles.includes('organizacion');
+    if (!isAdmin && !isOrg) return;
+    const syncKey = `${profile.uid}:${isAdmin ? 'A' : ''}:${isOrg ? 'O' : ''}`;
+    if (hasSyncedDirectoriesRef.current === syncKey) return;
+    hasSyncedDirectoriesRef.current = syncKey;
+    void ensureNotificationDirectoriesSynced(profile.uid, isAdmin, isOrg);
+  }, [authReady, firebaseUser, profile, isAdmin]);
 
   // 8. Route Guards & Post-Auth Redirect / Pending Action Resumption
   useEffect(() => {
@@ -428,7 +590,7 @@ export default function App() {
       return;
     }
 
-    // Authenticated via Google, but hasn't finished onboarding profile yet
+    // Authenticated via Google, but hasn't finished citizen registration yet
     if (firebaseUser && !profile) {
       if (route !== 'registro' && route !== 'login') {
         navigateToPath('/registro', true);
@@ -438,7 +600,9 @@ export default function App() {
 
     // Fully authenticated with Firestore profile
     if (profile) {
-      // First priority: resume a pending protected action (e.g., reservation or private URL)
+      const primaryRole = primaryRoleForAccount(profile, isAdmin);
+      const defaultPath = defaultPathForRole(primaryRole);
+
       if (pendingAction) {
         if (pendingAction.type === 'reserve') {
           setResumedReserveDraft({
@@ -453,22 +617,23 @@ export default function App() {
         if (pendingAction.type === 'navigate') {
           const targetParsed = parsePathname(pendingAction.returnPath);
           const allowed = canRoleAccessRoute(targetParsed.route, profile, isAdmin);
-          const target = allowed ? pendingAction.returnPath : defaultPathForRole(profile.rol);
+          const target = allowed ? pendingAction.returnPath : defaultPath;
           setPendingAction(null);
           navigateToPath(target, true);
           return;
         }
       }
 
-      // Leaving /login or /registro after login -> redirect by role
       if (route === 'login' || route === 'registro') {
-        navigateToPath(defaultPathForRole(profile.rol), true);
+        setActiveViewRole(primaryRole);
+        navigateToPath(defaultPath, true);
         return;
       }
 
-      // Role guard on private routes (citizen can NEVER view comercio/organizacion/admin)
+      // Strict role guard on private routes (citizen can NEVER enter /comercio/*, /organizacion/*, or /admin/*)
       if (!canRoleAccessRoute(route, profile, isAdmin)) {
-        navigateToPath(defaultPathForRole(profile.rol), true);
+        setActiveViewRole('ciudadano');
+        navigateToPath('/', true);
       }
     }
   }, [
@@ -530,6 +695,22 @@ export default function App() {
   }, [authReady, firebaseUser, isAdmin, profile]);
 
   useEffect(() => {
+    void loadPublicBusinessesForMap().then(setMapBusinesses);
+  }, [route]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile) {
+      setMapOrganizations([]);
+      return;
+    }
+    if (profile.roles.includes('empresa') || isAdmin) {
+      void loadActiveOrganizationsDirectoryForMap().then(setMapOrganizations);
+    } else {
+      setMapOrganizations([]);
+    }
+  }, [authReady, firebaseUser, profile, isAdmin, route]);
+
+  useEffect(() => {
     if (!authReady || !firebaseUser || !profile) return;
     if (route === 'impacto' || route === 'admin') {
       void refreshImpact();
@@ -551,8 +732,7 @@ export default function App() {
     refreshAiLogs,
   ]);
 
-  // Derived collections:
-  // Public catalog uses public_publications (AVAILABLE, VENTA); if signed-in and public_publications is still backfilling, fallback to authPublications AVAILABLE VENTA.
+  // Derived collections
   const catalogItems = useMemo(() => {
     const publicSales = publicCatalogItems.filter(
       (p) => p.mode === 'VENTA' && p.status === 'AVAILABLE' && p.availableQty > 0
@@ -593,12 +773,21 @@ export default function App() {
         return;
       }
       if (profile && !canRoleAccessRoute(nextRoute, profile, isAdmin)) {
-        navigateToPath(defaultPathForRole(profile.rol));
+        navigateToPath('/');
         return;
       }
       navigateToPath(targetPath);
     },
     [profile, isAdmin, navigateToPath]
+  );
+
+  const handleSelectViewRole = useCallback(
+    (nextRole: UserRole) => {
+      if (!grantedRoles.includes(nextRole)) return;
+      setActiveViewRole(nextRole);
+      navigateToPath(defaultPathForRole(nextRole));
+    },
+    [grantedRoles, navigateToPath]
   );
 
   const handleOpenDetail = useCallback(
@@ -641,9 +830,38 @@ export default function App() {
     await signInWithGoogle();
   };
 
-  const handleCompleteRegistration = async (input: RegisterProfileInput) => {
-    await registerUserProfileInFirestore(input);
+  const handleCompleteRegistration = async (input: RegisterCitizenInput) => {
+    await registerCitizenProfileInFirestore(input);
+    await auth.currentUser?.getIdToken(true);
     await refreshProfileBundle(input.uid);
+  };
+
+  const handleSaveBasicProfile = async (input: {
+    nombre: string;
+    distrito: string;
+    fotoUrl: string;
+  }) => {
+    if (!profile) return;
+    await updateBasicCitizenProfileInFirestore(profile.uid, input);
+    await refreshProfileBundle(profile.uid);
+  };
+
+  const handleRoleGranted = async (newRole: 'empresa' | 'organizacion') => {
+    if (!firebaseUser) return;
+    await auth.currentUser?.getIdToken(true);
+    await refreshProfileBundle(firebaseUser.uid);
+    setActiveViewRole(newRole);
+    navigateToPath(defaultPathForRole(newRole));
+  };
+
+  const handleConfirmOrganizationLocation = async (input: {
+    direccion: string;
+    lat: number;
+    lng: number;
+  }) => {
+    if (!profile || !profile.roles.includes('organizacion')) return;
+    await confirmOrganizationLocationInFirestore(profile.uid, input);
+    await refreshProfileBundle(profile.uid);
   };
 
   const handleSignOut = async () => {
@@ -653,25 +871,24 @@ export default function App() {
     navigateToPath('/', true);
   };
 
-  const handleSwitchRole = async (nextRole: UserRole) => {
-    if (!profile || !isAdmin) return;
-    await switchAdminActiveRole(profile.uid, nextRole, profile);
-    await refreshProfileBundle(profile.uid);
-    navigateToPath(defaultPathForRole(nextRole));
-  };
-
   const handleCreatePublication = async (input: ManualPublicationInput) => {
-    if (!profile || !business) {
-      throw new Error('No encontramos un comercio activo vinculado a tu cuenta.');
+    if (!profile || !profile.roles.includes('empresa') || !business || business.estado !== 'ACTIVO') {
+      throw new Error('Solo cuentas con rol empresa activo pueden crear publicaciones.');
     }
-    await createManualPublicationInFirestore(profile.uid, business, input);
+    const pubId = await createManualPublicationInFirestore(profile.uid, business, input);
+    if (input.modalidad === 'DONACION') {
+      void notifyDonationPublishedOnServer(pubId);
+    }
   };
 
   const handleSeedSamples = async () => {
-    if (!profile || !business) {
-      throw new Error('Activa el rol Comercio para cargar publicaciones de prueba.');
+    if (!profile || !profile.roles.includes('empresa') || !business || business.estado !== 'ACTIVO') {
+      throw new Error('Solo cuentas con rol empresa activo pueden publicar excedentes.');
     }
-    await seedSamplePublicationsInFirestore(profile.uid, business);
+    const seeded = await seedSamplePublicationsInFirestore(profile.uid, business);
+    for (const donationId of seeded.donationIds) {
+      void notifyDonationPublishedOnServer(donationId);
+    }
   };
 
   const handleConfirmReservation = async (
@@ -681,18 +898,30 @@ export default function App() {
     if (!profile) {
       throw new Error('Debes iniciar sesión para reservar.');
     }
-    return reservePublicationTransaction(item.id, quantity, profile);
+    const reservation = await reservePublicationTransaction(item.id, quantity, profile);
+    void notifyReservationEventOnServer(reservation.id, 'CREATED');
+    return reservation;
   };
 
   const handleReserveDonation = async (item: SurplusItem): Promise<Reservation> => {
-    if (!profile) {
-      throw new Error('Debes iniciar sesión para reservar donaciones.');
+    if (!profile || !profile.roles.includes('organizacion')) {
+      throw new Error('Solo organizaciones (ollas comunes verificadas) pueden reservar donaciones.');
     }
-    return reservePublicationTransaction(item.id, Math.max(1, item.availableQty), profile);
+    const reservation = await reservePublicationTransaction(
+      item.id,
+      Math.max(1, item.availableQty),
+      profile
+    );
+    void notifyReservationEventOnServer(reservation.id, 'CREATED');
+    return reservation;
   };
 
   const handleConfirmPickup = async (reservationId: string, expectedCode?: string) => {
+    if (!profile || !profile.roles.includes('empresa')) {
+      throw new Error('Solo la empresa dueña puede confirmar entregas de sus publicaciones.');
+    }
     await confirmPickupTransaction(reservationId, expectedCode);
+    void notifyReservationEventOnServer(reservationId, 'PICKED_UP');
     if (route === 'impacto' || route === 'admin') {
       void refreshImpact();
     }
@@ -700,15 +929,88 @@ export default function App() {
 
   const handleCancelReservation = async (reservationId: string) => {
     await cancelReservationTransaction(reservationId);
+    void notifyReservationEventOnServer(reservationId, 'CANCELLED');
+  };
+
+  const handleMerchantPublicationAction = async (
+    publicationId: string,
+    action: 'EXPIRING_SOON' | 'EXPIRED' | 'CANCELLED'
+  ) => {
+    if (!profile || !profile.roles.includes('empresa')) return;
+    if (action === 'CANCELLED' || action === 'EXPIRED') {
+      await updatePublicationStatusByMerchant(publicationId, action);
+    }
+    await notifyPublicationEventOnServer(publicationId, action);
+  };
+
+  const handleMarkNotificationRead = async (notificationId: string) => {
+    await markNotificationAsReadInFirestore(notificationId);
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    const unreadIds = notifications.filter((n) => !n.leida).map((n) => n.id);
+    if (unreadIds.length === 0) return;
+    await markAllNotificationsAsReadInFirestore(unreadIds);
+  };
+
+  const handleSelectNotification = (item: AppNotification) => {
+    if (!item.leida) {
+      void markNotificationAsReadInFirestore(item.id);
+    }
+    setNotificationsOpen(false);
+
+    if (item.tipo === 'NUEVA_SOLICITUD_ROL' && isAdmin) {
+      navigateToPath('/admin');
+      return;
+    }
+    if (item.tipo === 'ROL_CONCEDIDO') {
+      navigateToPath('/perfil');
+      return;
+    }
+    if (item.tipo === 'NUEVA_DONACION_CERCANA' || item.tipo === 'DONACION_CANCELADA_O_VENCIDA') {
+      if (profile?.roles.includes('organizacion')) {
+        setActiveViewRole('organizacion');
+        navigateToPath('/organizacion');
+        return;
+      }
+    }
+    if (item.tipo === 'STOCK_AGOTADO' || item.tipo === 'PUBLICACION_POR_VENCER_O_VENCIDA') {
+      if (profile?.roles.includes('empresa')) {
+        setActiveViewRole('empresa');
+        navigateToPath('/comercio');
+        return;
+      }
+    }
+    if (item.reservationId) {
+      navigateToPath('/mis-reservas');
+      return;
+    }
+    if (item.publicationId) {
+      navigateToPath(`/publicacion/${encodeURIComponent(item.publicationId)}`);
+      return;
+    }
+    navigateToPath('/');
   };
 
   const handleToggleEntityStatus = async (
-    entityId: string,
+    entity: ManagedEntity,
     nextStatus: 'ACTIVO' | 'REVOCADO'
   ) => {
-    await toggleManagedEntityStatusInFirestore(entityId, nextStatus);
+    const targetUid =
+      entity.ownerUid ||
+      entity.id.replace(/^businesses:/, '').replace(/^organizations:/, '');
+    const targetRole: 'empresa' | 'organizacion' =
+      entity.type === 'ORGANIZACION' ? 'organizacion' : 'empresa';
+
+    await adminRevokeOrRestoreRoleOnServer({
+      targetUid,
+      targetRole,
+      action: nextStatus === 'REVOCADO' ? 'REVOCAR' : 'REACTIVAR',
+    });
+
     await Promise.all([refreshManagedEntities(), refreshPadronStats()]);
-    if (profile) {
+    if (profile && profile.uid === targetUid) {
+      await auth.currentUser?.getIdToken(true);
       await refreshProfileBundle(profile.uid);
     }
   };
@@ -730,6 +1032,15 @@ export default function App() {
     }
   };
 
+  const handleMigrateUserRoles = async () => {
+    const summary = await migrateLegacyUserRolesInFirestore();
+    await refreshManagedEntities();
+    if (profile) {
+      await refreshProfileBundle(profile.uid);
+    }
+    return summary;
+  };
+
   const pendingMessage = useMemo(() => {
     if (!pendingAction) return null;
     if (pendingAction.type === 'reserve') {
@@ -737,6 +1048,11 @@ export default function App() {
     }
     return 'Inicia sesión para acceder a esta sección privada de Yapamas.';
   }, [pendingAction]);
+
+  const unreadNotificationsCount = useMemo(
+    () => notifications.filter((n) => !n.leida).length,
+    [notifications]
+  );
 
   // Show Auth screen only when explicitly on /login or /registro (or while completing onboarding)
   if (route === 'login' || route === 'registro') {
@@ -772,16 +1088,57 @@ export default function App() {
     <AppShell
       route={route}
       user={profile}
-      isAdmin={isAdmin}
+      activeViewRole={activeViewRole}
+      grantedRoles={grantedRoles}
       pendingCount={pendingPickups.length}
       donationsCount={
         donationItems.filter((d) => d.availableQty > 0 && d.status === 'AVAILABLE').length
       }
+      unreadNotificationsCount={unreadNotificationsCount}
       onNavigate={handleNavigateRoute}
       onOpenLogin={handleOpenLogin}
-      onSwitchRole={handleSwitchRole}
+      onOpenNotifications={() => setNotificationsOpen(true)}
+      onSelectViewRole={handleSelectViewRole}
       onSignOut={handleSignOut}
     >
+      {gmpQuotaExceeded && (
+        <div
+          role="alert"
+          className="sticky top-0 z-40 max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin pt-gutter-sm"
+        >
+          <div className="p-gutter-sm md:p-gutter-md rounded-md bg-warning text-on-warning flex items-center justify-between gap-gutter-sm shadow-sm">
+            <div className="flex items-center gap-gutter-sm min-w-0">
+              <span className="material-symbols-outlined text-title-lg shrink-0" aria-hidden="true">
+                warning
+              </span>
+              <p className="font-body text-label-sm md:text-body-md">
+                Se alcanzó temporalmente la cuota de Google Maps Platform. Puedes seguir usando la
+                lista del catálogo y tus paneles sin interrupciones, o revisar la{' '}
+                <a
+                  href={GMP_QUOTA_DOCS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-label"
+                >
+                  guía de cuotas de Google Maps en AI Studio
+                </a>
+                .
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGmpQuotaExceeded(false)}
+              aria-label="Ocultar aviso de cuota de Google Maps"
+              className="w-8 h-8 rounded-full inline-flex items-center justify-center hover:bg-black/10 shrink-0"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {profile?.estado === 'REVOCADO' && (
         <div className="max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin pt-gutter-md">
           <div
@@ -803,10 +1160,11 @@ export default function App() {
       {route === 'catalogo' && (
         <CitizenCatalogView
           items={catalogItems}
+          businesses={mapBusinesses}
           loading={loadingPublicCatalog && (!profile || loadingAuthPublications)}
           isAuthenticated={Boolean(profile)}
-          canSeedSamples={Boolean(business)}
-          onSeedSamples={business ? handleSeedSamples : undefined}
+          canSeedSamples={Boolean(profile?.roles.includes('empresa') && business)}
+          onSeedSamples={profile?.roles.includes('empresa') && business ? handleSeedSamples : undefined}
           onOpenDetail={handleOpenDetail}
           onRequireAuthForReserve={handleRequireAuthForReserve}
           resumedReserveDraft={resumedReserveDraft}
@@ -833,10 +1191,20 @@ export default function App() {
         />
       )}
 
+      {/* PRIVATE ROUTE: /perfil (Citizen profile + "Quiero participar como") */}
+      {route === 'perfil' && profile && (
+        <ProfileView
+          user={profile}
+          isAdmin={isAdmin}
+          onSaveBasicProfile={handleSaveBasicProfile}
+          onRoleGranted={handleRoleGranted}
+        />
+      )}
+
       {/* PRIVATE ROUTE: /mis-reservas */}
       {route === 'reservas' && profile && (
         <ReservationsView
-          role={profile.rol}
+          role={activeViewRole}
           reservations={reservations}
           onConfirmPickup={handleConfirmPickup}
           onCancelReservation={handleCancelReservation}
@@ -852,11 +1220,13 @@ export default function App() {
         />
       )}
 
-      {/* PRIVATE ROUTE (ROLE: comercio): /comercio/* */}
-      {route === 'comercio' && profile && profile.rol === 'comercio' && (
+      {/* PRIVATE ROUTE (ROLE: empresa): /comercio/* */}
+      {route === 'comercio' && profile && profile.roles.includes('empresa') && (
         <MerchantPanelView
           user={profile}
           businessId={business?.id}
+          business={business}
+          organizations={mapOrganizations}
           activeOffers={merchantOwnPublications}
           pendingPickups={pendingPickups}
           completedPickups={completedPickups}
@@ -864,19 +1234,23 @@ export default function App() {
           onCreatePublication={handleCreatePublication}
           onSeedSamples={handleSeedSamples}
           onConfirmPickup={handleConfirmPickup}
+          onPublicationAction={handleMerchantPublicationAction}
         />
       )}
 
       {/* PRIVATE ROUTE (ROLE: organizacion): /organizacion/* */}
-      {route === 'olla' && profile && profile.rol === 'organizacion' && (
+      {route === 'olla' && profile && profile.roles.includes('organizacion') && (
         <OllaPanelView
           user={profile}
+          organization={organization}
           donations={donationItems}
+          businesses={mapBusinesses}
           activeReservations={pendingPickups}
           historyReservations={completedPickups}
           loading={loadingAuthPublications}
           onReserveDonation={handleReserveDonation}
-          onConfirmReception={handleConfirmPickup}
+          onCancelReservation={handleCancelReservation}
+          onConfirmOrganizationLocation={handleConfirmOrganizationLocation}
         />
       )}
 
@@ -894,6 +1268,20 @@ export default function App() {
           onImportMidisPadron={handleImportMidisPadron}
           onLookupMidisCode={lookupMidisOllaByCode}
           onReleaseMidisCode={handleReleaseMidisCode}
+          onMigrateUserRoles={handleMigrateUserRoles}
+        />
+      )}
+
+      {profile && (
+        <NotificationsDrawer
+          open={notificationsOpen}
+          activeViewRole={activeViewRole}
+          notifications={notifications}
+          loading={loadingNotifications}
+          onClose={() => setNotificationsOpen(false)}
+          onMarkRead={handleMarkNotificationRead}
+          onMarkAllRead={handleMarkAllNotificationsRead}
+          onSelectNotification={handleSelectNotification}
         />
       )}
     </AppShell>

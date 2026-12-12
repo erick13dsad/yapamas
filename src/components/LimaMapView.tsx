@@ -1,238 +1,590 @@
-import { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import {
+  AdvancedMarker,
+  Map as GoogleMap,
+  Pin,
+  useMap,
+} from '@vis.gl/react-google-maps';
+import {
+  GMP_ATTRIBUTION_IDS,
+  GMP_MAP_ID,
+  LIMA_DEFAULT_CENTER,
+} from '../services/googleMapsClient';
+import type { MapBusinessPin, MapOrganizationPin } from '../services/yapamasFirestore';
 import type { SurplusItem } from '../types/yapamas';
+import { GoogleMapsWrapper } from './GoogleMapsWrapper';
 import { ResilientImage } from './ResilientImage';
+
+export interface ReferenceMapPin {
+  lat: number;
+  lng: number;
+  label: string;
+  subtitle?: string;
+  approximate?: boolean;
+}
+
+type SelectedEntity =
+  | { kind: 'publication'; id: string }
+  | { kind: 'business'; id: string }
+  | { kind: 'organization'; id: string }
+  | null;
 
 interface LimaMapViewProps {
   items: SurplusItem[];
-  onSelectReserve: (item: SurplusItem) => void;
+  businesses?: MapBusinessPin[];
+  organizations?: MapOrganizationPin[];
+  variant?: 'catalog' | 'donations' | 'merchant';
+  referencePin?: ReferenceMapPin | null;
+  heightClassName?: string;
+  onOpenDetail?: (item: SurplusItem) => void;
+  onQuickReserve?: (item: SurplusItem) => void;
+  onMapError?: () => void;
+  fallbackContent?: React.ReactNode;
 }
 
-// Convert Lima Metropolitana lat/lng bounds to SVG viewport coordinates (0..800 x 0..420)
-function projectToSvg(lat: number, lng: number): { x: number; y: number } {
-  const minLat = -12.165;
-  const maxLat = -12.065;
-  const minLng = -77.055;
-  const maxLng = -76.995;
+function FitMapBounds({
+  pointsKey,
+  points,
+}: {
+  pointsKey: string;
+  points: Array<{ lat: number; lng: number }>;
+}) {
+  const map = useMap();
 
-  const x = ((lng - minLng) / (maxLng - minLng)) * 720 + 40;
-  const y = ((maxLat - lat) / (maxLat - minLat)) * 340 + 40;
-  return {
-    x: Math.max(48, Math.min(752, x)),
-    y: Math.max(42, Math.min(378, y)),
-  };
+  useEffect(() => {
+    if (!map || points.length === 0 || typeof google === 'undefined' || !google.maps) return;
+    if (points.length === 1) {
+      map.panTo(points[0]);
+      map.setZoom(15);
+      return;
+    }
+    const bounds = new google.maps.LatLngBounds();
+    for (const pt of points) {
+      bounds.extend(pt);
+    }
+    map.fitBounds(bounds, { top: 48, right: 48, bottom: 48, left: 48 });
+    const listener = google.maps.event.addListenerOnce(map, 'idle', () => {
+      const currentZoom = map.getZoom();
+      if (typeof currentZoom === 'number' && currentZoom > 16) {
+        map.setZoom(15);
+      }
+    });
+    return () => {
+      google.maps.event.removeListener(listener);
+    };
+  }, [map, pointsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return null;
 }
 
-const DISTRICT_LABELS = [
-  { name: 'Lince', lat: -12.0846, lng: -77.0338 },
-  { name: 'San Isidro', lat: -12.0977, lng: -77.0365 },
-  { name: 'Surquillo', lat: -12.1118, lng: -77.0125 },
-  { name: 'Miraflores', lat: -12.1211, lng: -77.0297 },
-  { name: 'Barranco', lat: -12.1436, lng: -77.0209 },
-];
+function GoogleMapInteractiveCanvas({
+  items,
+  businesses = [],
+  organizations = [],
+  variant = 'catalog',
+  referencePin,
+  heightClassName = 'h-[360px] md:h-[420px]',
+  onOpenDetail,
+  onQuickReserve,
+}: LimaMapViewProps) {
+  const [showPublications, setShowPublications] = useState(true);
+  const [showBusinesses, setShowBusinesses] = useState(true);
+  const [showOrganizations, setShowOrganizations] = useState(true);
+  const [selectedEntity, setSelectedEntity] = useState<SelectedEntity>(() =>
+    items[0]
+      ? { kind: 'publication', id: items[0].id }
+      : organizations[0]
+      ? { kind: 'organization', id: organizations[0].org_uid }
+      : businesses[0]
+      ? { kind: 'business', id: businesses[0].id }
+      : null
+  );
 
-export function LimaMapView({ items, onSelectReserve }: LimaMapViewProps) {
-  const [selectedId, setSelectedId] = useState<string>(items[0]?.id || '');
-  const selectedItem = items.find((i) => i.id === selectedId) || items[0] || null;
+  useEffect(() => {
+    if (selectedEntity?.kind === 'publication' && items.some((i) => i.id === selectedEntity.id)) {
+      return;
+    }
+    if (
+      selectedEntity?.kind === 'business' &&
+      businesses.some((b) => b.id === selectedEntity.id)
+    ) {
+      return;
+    }
+    if (
+      selectedEntity?.kind === 'organization' &&
+      organizations.some((o) => o.org_uid === selectedEntity.id)
+    ) {
+      return;
+    }
+    if (items[0]) {
+      setSelectedEntity({ kind: 'publication', id: items[0].id });
+    } else if (organizations[0]) {
+      setSelectedEntity({ kind: 'organization', id: organizations[0].org_uid });
+    } else if (businesses[0]) {
+      setSelectedEntity({ kind: 'business', id: businesses[0].id });
+    } else {
+      setSelectedEntity(null);
+    }
+  }, [items, businesses, organizations, selectedEntity]);
+
+  const selectedPublication =
+    selectedEntity?.kind === 'publication'
+      ? items.find((i) => i.id === selectedEntity.id) ?? null
+      : null;
+  const selectedBusiness =
+    selectedEntity?.kind === 'business'
+      ? businesses.find((b) => b.id === selectedEntity.id) ?? null
+      : null;
+  const selectedOrganization =
+    selectedEntity?.kind === 'organization'
+      ? organizations.find((o) => o.org_uid === selectedEntity.id) ?? null
+      : null;
+
+  const visibleItems = showPublications ? items : [];
+  const visibleBusinesses = showBusinesses ? businesses : [];
+  const visibleOrganizations = showOrganizations ? organizations : [];
+
+  const allPoints: Array<{ lat: number; lng: number }> = [];
+  if (referencePin && Number.isFinite(referencePin.lat) && Number.isFinite(referencePin.lng)) {
+    allPoints.push({ lat: referencePin.lat, lng: referencePin.lng });
+  }
+  for (const item of visibleItems) {
+    if (Number.isFinite(item.lat) && Number.isFinite(item.lng)) {
+      allPoints.push({ lat: item.lat, lng: item.lng });
+    }
+  }
+  for (const biz of visibleBusinesses) {
+    if (Number.isFinite(biz.lat) && Number.isFinite(biz.lng)) {
+      allPoints.push({ lat: biz.lat, lng: biz.lng });
+    }
+  }
+  for (const org of visibleOrganizations) {
+    if (Number.isFinite(org.lat) && Number.isFinite(org.lng)) {
+      allPoints.push({ lat: org.lat, lng: org.lng });
+    }
+  }
+
+  const initialCenter = allPoints[0] ?? LIMA_DEFAULT_CENTER;
+  const pointsKey = allPoints.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join('|');
+
+  const headerTitle =
+    variant === 'donations'
+      ? 'Mapa de donaciones, comercios y tu olla común · Lima'
+      : variant === 'merchant'
+      ? 'Mapa de tu comercio, publicaciones y ollas cercanas'
+      : 'Mapa de publicaciones y comercios · Lima Metropolitana';
+
+  const hasLayerToggles = businesses.length > 0 || organizations.length > 0;
+  const hasApproxOrg =
+    Boolean(referencePin?.approximate) || organizations.some((o) => o.ubicacion_aproximada);
 
   return (
     <section
-      aria-label="Mapa de comercios en Lima Metropolitana"
-      className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-stretch"
+      aria-label={headerTitle}
+      className="rounded-md bg-surface neu-raised overflow-hidden flex flex-col"
     >
-      {/* Interactive Lima Map */}
-      <div className="lg:col-span-8 p-gutter-md rounded-md bg-surface neu-raised flex flex-col gap-gutter-sm">
-        <div className="flex items-center justify-between gap-gutter-sm flex-wrap">
-          <div className="flex items-center gap-gutter-xs">
-            <span className="material-symbols-outlined text-primary text-title-lg" aria-hidden="true">
-              location_on
-            </span>
-            <h2 className="font-title text-title-md text-on-surface">
-              Mapa de excedentes · Lima Centro-Sur
-            </h2>
-          </div>
-          <span className="font-code text-label-sm text-on-surface-variant tabular-nums">
-            {items.length} puntos activos
+      <div className="px-gutter-md py-gutter-sm border-b border-outline-variant flex items-center justify-between gap-gutter-sm flex-wrap">
+        <div className="flex items-center gap-gutter-xs">
+          <span className="material-symbols-outlined text-primary text-title-lg" aria-hidden="true">
+            map
           </span>
+          <span className="font-title text-title-md text-on-surface">{headerTitle}</span>
         </div>
 
-        <div className="relative rounded overflow-hidden neu-inset bg-surface-variant">
-          <svg
-            viewBox="0 0 800 420"
-            className="w-full h-[300px] md:h-[380px] select-none"
-            role="img"
-            aria-label="Mapa interactivo de distritos de Lima Metropolitana"
-          >
-            {/* Subtle urban grid */}
-            <defs>
-              <pattern id="lima-grid" width="40" height="40" patternUnits="userSpaceOnUse">
-                <path
-                  d="M 40 0 L 0 0 0 40"
-                  fill="none"
-                  stroke="#C8C6C5"
-                  strokeWidth="0.7"
-                  strokeOpacity="0.6"
-                />
-              </pattern>
-            </defs>
-            <rect width="800" height="420" fill="#E7E5E4" />
-            <rect width="800" height="420" fill="url(#lima-grid)" />
-
-            {/* Costa Verde coastline */}
-            <path
-              d="M 0 180 Q 130 245 210 310 T 430 420 L 0 420 Z"
-              fill="#A2F0EF"
-              fillOpacity="0.32"
-            />
-            <path
-              d="M 0 180 Q 130 245 210 310 T 430 420"
-              fill="none"
-              stroke="#096969"
-              strokeWidth="2"
-              strokeOpacity="0.4"
-            />
-
-            {/* Main Lima avenues (Vía Expresa / Angamos / Arequipa) */}
-            <line x1="310" y1="0" x2="365" y2="420" stroke="#ACABAA" strokeWidth="3" strokeDasharray="6 4" />
-            <line x1="250" y1="0" x2="305" y2="420" stroke="#C8C6C5" strokeWidth="2" />
-            <line x1="120" y1="210" x2="760" y2="195" stroke="#ACABAA" strokeWidth="2.5" />
-            <line x1="140" y1="125" x2="740" y2="115" stroke="#C8C6C5" strokeWidth="2" />
-
-            {/* District Labels */}
-            {DISTRICT_LABELS.map((d) => {
-              const pos = projectToSvg(d.lat, d.lng);
-              return (
-                <text
-                  key={d.name}
-                  x={pos.x}
-                  y={pos.y - 24}
-                  textAnchor="middle"
-                  fill="#474746"
-                  fontSize="12"
-                  fontWeight="600"
-                  fontFamily="Instrument Sans, sans-serif"
-                  opacity="0.78"
-                >
-                  {d.name}
-                </text>
-              );
-            })}
-
-            {/* Business Markers */}
-            {items.map((item) => {
-              const { x, y } = projectToSvg(item.lat, item.lng);
-              const isSelected = selectedItem?.id === item.id;
-              return (
-                <g
-                  key={item.id}
-                  transform={`translate(${x}, ${y})`}
-                  onClick={() => setSelectedId(item.id)}
-                  className="cursor-pointer"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`${item.businessName}: ${item.title}`}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedId(item.id);
-                    }
-                  }}
-                >
-                  {isSelected && (
-                    <circle r="22" fill="#006666" fillOpacity="0.18" stroke="#006666" strokeWidth="1.5" />
-                  )}
-                  <circle
-                    r={isSelected ? 15 : 12}
-                    fill={isSelected ? '#006666' : '#FFFFFF'}
-                    stroke="#006666"
-                    strokeWidth="2.5"
-                  />
-                  <text
-                    y="4"
-                    textAnchor="middle"
-                    fill={isSelected ? '#FFFFFF' : '#006666'}
-                    fontSize="10"
-                    fontWeight="700"
-                    fontFamily="Red Hat Mono, monospace"
-                  >
-                    {item.mode === 'DONACION' ? 'S/0' : `${Math.round(item.recuperativePrice)}`}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
-        </div>
-
-        <p className="font-body text-label-sm text-on-surface-variant">
-          Toca un pin en el mapa para ver el horario de recogida y reservar directamente en tienda.
-        </p>
-      </div>
-
-      {/* Selected Pin Card */}
-      <div className="lg:col-span-4 flex flex-col">
-        {selectedItem ? (
-          <article className="h-full p-gutter-md rounded-md bg-surface neu-raised flex flex-col justify-between gap-gutter-md">
-            <div className="flex flex-col gap-gutter-md">
-              <div className="relative rounded overflow-hidden">
-                <ResilientImage
-                  src={selectedItem.imageUrl}
-                  alt={selectedItem.imageAlt}
-                  className="w-full h-44 object-cover"
-                />
-                <span className="absolute top-3 left-3 h-7 inline-flex items-center px-gutter-sm rounded-full bg-surface text-primary border border-outline-variant font-code text-code-md neu-raised-sm tabular-nums">
-                  -{selectedItem.discountPercent}%
-                </span>
-                <span className="absolute top-3 right-3 h-7 inline-flex items-center px-gutter-sm rounded-full bg-success text-on-success font-label text-label-sm">
-                  {selectedItem.availableQty} disp.
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-gutter-xs">
-                <h3 className="font-title text-title-lg text-on-surface">{selectedItem.title}</h3>
-                <p className="font-body text-body-md text-on-surface-variant">
-                  {selectedItem.businessName} · {selectedItem.district} ({selectedItem.distanceKm} km)
-                </p>
-                <p className="font-body text-label-sm text-on-surface-variant">
-                  Dirección: {selectedItem.address}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-gutter-md">
-              <div className="flex items-center justify-between gap-gutter-sm pt-gutter-xs border-t border-outline-variant">
-                <div className="flex items-baseline gap-gutter-sm">
-                  <span className="font-title text-title-lg text-primary tabular-nums">
-                    S/ {selectedItem.recuperativePrice.toFixed(2)}
-                  </span>
-                  <span className="font-body text-body-md text-on-surface-variant line-through tabular-nums">
-                    S/ {selectedItem.originalPrice.toFixed(2)}
-                  </span>
-                </div>
-                <span className="font-code text-code-md text-on-surface-variant tabular-nums">
-                  {selectedItem.pickupWindow}
-                </span>
-              </div>
-
+        <div className="flex items-center gap-gutter-xs flex-wrap">
+          {hasLayerToggles ? (
+            <>
               <button
                 type="button"
-                onClick={() => onSelectReserve(selectedItem)}
-                disabled={selectedItem.availableQty <= 0}
-                className="w-full min-h-[44px] px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110 disabled:opacity-50"
+                aria-pressed={showPublications}
+                onClick={() => setShowPublications((v) => !v)}
+                className={`h-8 px-2.5 rounded-full font-label text-label-sm inline-flex items-center gap-1 transition-colors ${
+                  showPublications
+                    ? 'bg-primary text-on-primary'
+                    : 'bg-surface text-on-surface-variant neu-inset'
+                }`}
               >
-                {selectedItem.availableQty > 0 ? 'Reservar ahora' : 'Agotado'}
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  inventory_2
+                </span>
+                <span>Publicaciones ({items.length})</span>
               </button>
-            </div>
-          </article>
-        ) : (
-          <div className="h-full p-gutter-xl rounded-md bg-surface neu-inset flex flex-col items-center justify-center text-center gap-gutter-sm">
-            <span className="material-symbols-outlined text-headline-lg text-on-surface-variant" aria-hidden="true">
-              location_off
+              {businesses.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={showBusinesses}
+                  onClick={() => setShowBusinesses((v) => !v)}
+                  className={`h-8 px-2.5 rounded-full font-label text-label-sm inline-flex items-center gap-1 transition-colors ${
+                    showBusinesses
+                      ? 'bg-on-surface text-surface'
+                      : 'bg-surface text-on-surface-variant neu-inset'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    storefront
+                  </span>
+                  <span>Comercios ({businesses.length})</span>
+                </button>
+              )}
+              {organizations.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={showOrganizations}
+                  onClick={() => setShowOrganizations((v) => !v)}
+                  className={`h-8 px-2.5 rounded-full font-label text-label-sm inline-flex items-center gap-1 transition-colors ${
+                    showOrganizations
+                      ? 'bg-success text-on-success'
+                      : 'bg-surface text-on-surface-variant neu-inset'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                    volunteer_activism
+                  </span>
+                  <span>Ollas comunes ({organizations.length})</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="font-code text-label-sm text-on-surface-variant tabular-nums">
+              {items.length} {items.length === 1 ? 'publicación' : 'publicaciones'}
             </span>
-            <p className="font-body text-body-md text-on-surface-variant">
-              No hay puntos disponibles con los filtros actuales.
-            </p>
-          </div>
+          )}
+        </div>
+      </div>
+
+      {/* Real Google Map (explicit CSS height + mapId + internalUsageAttributionIds) */}
+      <div className={`relative w-full ${heightClassName} bg-surface-variant`}>
+        <GoogleMap
+          mapId={GMP_MAP_ID}
+          internalUsageAttributionIds={GMP_ATTRIBUTION_IDS}
+          defaultCenter={initialCenter}
+          defaultZoom={13}
+          gestureHandling="greedy"
+          streetViewControl={false}
+          mapTypeControl={false}
+        >
+          <FitMapBounds pointsKey={pointsKey} points={allPoints} />
+
+          {/* Reference Pin (Olla Común or Merchant Business location) */}
+          {referencePin && (
+            <AdvancedMarker
+              position={{ lat: referencePin.lat, lng: referencePin.lng }}
+              title={
+                referencePin.approximate
+                  ? `${referencePin.label} (Ubicación aproximada)`
+                  : referencePin.label
+              }
+              zIndex={45}
+            >
+              <div className="flex flex-col items-center">
+                <div
+                  className={`px-2 py-0.5 mb-1 rounded-full font-label text-label-sm shadow whitespace-nowrap flex items-center gap-1 ${
+                    referencePin.approximate
+                      ? 'bg-warning text-on-warning border border-dashed border-white'
+                      : 'bg-on-surface text-surface'
+                  }`}
+                >
+                  <span>{referencePin.label}</span>
+                  {referencePin.approximate && (
+                    <span className="font-code text-[11px]">· Ubicación aproximada</span>
+                  )}
+                </div>
+                <div
+                  className={
+                    referencePin.approximate
+                      ? 'p-1 rounded-full border-2 border-dashed border-amber-700 bg-amber-500/20'
+                      : ''
+                  }
+                >
+                  <Pin
+                    background={referencePin.approximate ? '#B45309' : '#0F172A'}
+                    borderColor="#FFFFFF"
+                    glyphColor="#FFFFFF"
+                    scale={1.1}
+                  />
+                </div>
+              </div>
+            </AdvancedMarker>
+          )}
+
+          {/* Active Businesses Layer */}
+          {visibleBusinesses.map((biz) => {
+            const isSelected = selectedBusiness?.id === biz.id;
+            return (
+              <AdvancedMarker
+                key={`biz-${biz.id}`}
+                position={{ lat: biz.lat, lng: biz.lng }}
+                title={`${biz.nombre} · ${biz.rubro} (${biz.distrito})`}
+                zIndex={isSelected ? 48 : 15}
+                onClick={() => setSelectedEntity({ kind: 'business', id: biz.id })}
+              >
+                <div
+                  className={`px-2 py-1 rounded-md font-label text-[11px] shadow-md border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-transform ${
+                    isSelected
+                      ? 'bg-on-surface text-surface border-white scale-110'
+                      : 'bg-surface text-on-surface border-outline-variant hover:scale-105'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    storefront
+                  </span>
+                  <span className="max-w-[110px] truncate">{biz.nombre}</span>
+                </div>
+              </AdvancedMarker>
+            );
+          })}
+
+          {/* Organizations (Ollas Comunes) Layer — with explicit approximate location markers */}
+          {visibleOrganizations.map((org) => {
+            const isSelected = selectedOrganization?.org_uid === org.org_uid;
+            const isApprox = org.ubicacion_aproximada;
+            return (
+              <AdvancedMarker
+                key={`org-${org.org_uid}`}
+                position={{ lat: org.lat, lng: org.lng }}
+                title={
+                  isApprox
+                    ? `${org.nombre} · Ubicación aproximada (${org.distrito})`
+                    : `${org.nombre} (${org.distrito})`
+                }
+                zIndex={isSelected ? 49 : 25}
+                onClick={() => setSelectedEntity({ kind: 'organization', id: org.org_uid })}
+              >
+                <div
+                  className={`px-2.5 py-1 rounded-full font-label text-[11px] shadow-md flex items-center gap-1 cursor-pointer whitespace-nowrap transition-transform ${
+                    isApprox
+                      ? isSelected
+                        ? 'bg-warning text-on-warning border-2 border-dashed border-white scale-110'
+                        : 'bg-amber-100 text-amber-900 border-2 border-dashed border-amber-700 hover:scale-105'
+                      : isSelected
+                      ? 'bg-success text-on-success border-2 border-white scale-110'
+                      : 'bg-emerald-50 text-emerald-900 border-2 border-emerald-700 hover:scale-105'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    {isApprox ? 'location_searching' : 'volunteer_activism'}
+                  </span>
+                  <span className="max-w-[120px] truncate">{org.nombre}</span>
+                  {isApprox && <span className="font-code text-[10px]">(aprox.)</span>}
+                </div>
+              </AdvancedMarker>
+            );
+          })}
+
+          {/* Publication Markers */}
+          {visibleItems.map((item, idx) => {
+            const isSelected = selectedPublication?.id === item.id;
+            const sameCoordOffset =
+              items.length > 1
+                ? {
+                    lat: item.lat + Math.cos(idx * 1.4) * (variant === 'merchant' ? 0.00035 : 0.00018),
+                    lng: item.lng + Math.sin(idx * 1.4) * (variant === 'merchant' ? 0.00035 : 0.00018),
+                  }
+                : { lat: item.lat, lng: item.lng };
+
+            const pillLabel =
+              item.mode === 'DONACION'
+                ? 'Donación'
+                : `S/ ${item.recuperativePrice.toFixed(item.recuperativePrice % 1 === 0 ? 0 : 1)}`;
+
+            return (
+              <AdvancedMarker
+                key={item.id}
+                position={sameCoordOffset}
+                title={`${item.title} · ${item.businessName}`}
+                zIndex={isSelected ? 52 : 30}
+                onClick={() => setSelectedEntity({ kind: 'publication', id: item.id })}
+              >
+                <div
+                  className={`px-2.5 py-1 rounded-full font-code text-label-sm font-semibold shadow-md border-2 transition-transform cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-primary text-on-primary border-white scale-110'
+                      : item.mode === 'DONACION'
+                      ? 'bg-success text-on-success border-white hover:scale-105'
+                      : 'bg-surface text-primary border-primary hover:scale-105'
+                  }`}
+                >
+                  {pillLabel}
+                </div>
+              </AdvancedMarker>
+            );
+          })}
+        </GoogleMap>
+      </div>
+
+      {/* Compact Map Legend (explicitly explains approximate location indicator) */}
+      <div className="px-gutter-md py-2 bg-surface border-t border-outline-variant flex items-center gap-gutter-md flex-wrap text-label-sm font-body text-on-surface-variant">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-primary inline-block" aria-hidden="true" />
+          <span>Publicación venta</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-success inline-block" aria-hidden="true" />
+          <span>Donación / Olla confirmada</span>
+        </span>
+        {(businesses.length > 0 || variant === 'merchant') && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-on-surface inline-block" aria-hidden="true" />
+            <span>Comercio</span>
+          </span>
+        )}
+        {hasApproxOrg && (
+          <span className="inline-flex items-center gap-1.5 text-amber-800 font-label">
+            <span
+              className="w-3 h-3 rounded-full bg-amber-100 border-2 border-dashed border-amber-700 inline-block"
+              aria-hidden="true"
+            />
+            <span>Olla común con ubicación aproximada (pendiente de confirmar pin)</span>
+          </span>
         )}
       </div>
+
+      {/* Selected Marker Preview Card */}
+      {selectedPublication ? (
+        <div className="p-gutter-md bg-surface border-t border-outline-variant flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-md">
+          <div className="flex items-center gap-gutter-md min-w-0">
+            <ResilientImage
+              src={selectedPublication.imageUrl}
+              alt={selectedPublication.imageAlt}
+              className="w-16 h-16 rounded object-cover shrink-0"
+            />
+            <div className="min-w-0 flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-sm text-primary truncate">
+                {selectedPublication.businessName} · {selectedPublication.district} ·{' '}
+                {selectedPublication.distanceKm} km
+                {referencePin?.approximate ? ' (aprox.)' : ''}
+              </span>
+              <h3 className="font-title text-title-md text-on-surface truncate">
+                {selectedPublication.title}
+              </h3>
+              <span className="font-body text-body-md text-on-surface-variant">
+                {selectedPublication.mode === 'DONACION'
+                  ? `Donación gratuita · ~${selectedPublication.estimatedRations || 20} raciones referenciales · Recoge ${selectedPublication.pickupWindow}`
+                  : `S/ ${selectedPublication.recuperativePrice.toFixed(2)} (antes S/ ${selectedPublication.originalPrice.toFixed(2)}) · Recoge ${selectedPublication.pickupWindow}`}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-gutter-xs shrink-0 flex-wrap">
+            {onOpenDetail && (
+              <button
+                type="button"
+                onClick={() => onOpenDetail(selectedPublication)}
+                className="min-h-[42px] px-gutter-md rounded bg-surface text-primary font-label text-label-lg neu-raised-sm hover:brightness-95"
+              >
+                Ver detalle
+              </button>
+            )}
+            {onQuickReserve &&
+              selectedPublication.availableQty > 0 &&
+              selectedPublication.status === 'AVAILABLE' && (
+                <button
+                  type="button"
+                  onClick={() => onQuickReserve(selectedPublication)}
+                  className="min-h-[42px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-lg neu-primary hover:brightness-110"
+                >
+                  {selectedPublication.mode === 'DONACION' ? 'Reservar donación' : 'Reservar'}
+                </button>
+              )}
+          </div>
+        </div>
+      ) : selectedOrganization ? (
+        <div className="p-gutter-md bg-surface border-t border-outline-variant flex flex-col sm:flex-row sm:items-center justify-between gap-gutter-sm">
+          <div className="flex items-center gap-gutter-sm min-w-0">
+            <div
+              className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 ${
+                selectedOrganization.ubicacion_aproximada
+                  ? 'bg-amber-100 text-amber-800 border-2 border-dashed border-amber-700'
+                  : 'bg-success/15 text-success'
+              }`}
+            >
+              <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                {selectedOrganization.ubicacion_aproximada ? 'location_searching' : 'volunteer_activism'}
+              </span>
+            </div>
+            <div className="min-w-0 flex flex-col gap-0.5">
+              <div className="flex items-center gap-gutter-xs flex-wrap">
+                <h3 className="font-title text-title-md text-on-surface truncate">
+                  {selectedOrganization.nombre}
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-full font-label text-[11px] ${
+                    selectedOrganization.ubicacion_aproximada
+                      ? 'bg-amber-100 text-amber-900 border border-dashed border-amber-700'
+                      : 'bg-success/15 text-success'
+                  }`}
+                >
+                  {selectedOrganization.ubicacion_aproximada
+                    ? 'Ubicación aproximada'
+                    : 'Ubicación confirmada'}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-on-surface-variant">
+                {selectedOrganization.distrito}, Lima · {selectedOrganization.beneficiarios_padron}{' '}
+                beneficiarios empadronados
+              </p>
+              {selectedOrganization.ubicacion_aproximada && (
+                <p className="font-body text-label-sm text-amber-800">
+                  Coordenadas estimadas del padrón MIDIS hasta que el representante confirme su pin exacto.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : selectedBusiness ? (
+        <div className="p-gutter-md bg-surface border-t border-outline-variant flex items-center gap-gutter-sm">
+          <div className="w-11 h-11 rounded-full bg-surface neu-inset flex items-center justify-center shrink-0 text-primary">
+            <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+              storefront
+            </span>
+          </div>
+          <div className="min-w-0 flex flex-col gap-0.5">
+            <span className="font-label text-label-sm text-primary">
+              Comercio aliado · {selectedBusiness.rubro}
+            </span>
+            <h3 className="font-title text-title-md text-on-surface truncate">
+              {selectedBusiness.nombre}
+            </h3>
+            <p className="font-body text-body-md text-on-surface-variant truncate">
+              {selectedBusiness.direccion ? `${selectedBusiness.direccion} · ` : ''}
+              {selectedBusiness.distrito}
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="p-gutter-md bg-surface border-t border-outline-variant">
+          <p className="font-body text-body-md text-on-surface-variant">
+            {referencePin
+              ? `${referencePin.label}${referencePin.approximate ? ' (Ubicación aproximada)' : ''}${
+                  referencePin.subtitle ? ` · ${referencePin.subtitle}` : ''
+                }. Pulsa cualquier marcador para ver su información.`
+              : 'Pulsa cualquier marcador en el mapa para ver el comercio, publicación u olla común.'}
+          </p>
+        </div>
+      )}
     </section>
+  );
+}
+
+export function LimaMapView(props: LimaMapViewProps) {
+  const defaultFallback = (
+    <section className="p-gutter-md rounded-md bg-surface neu-inset flex items-center gap-gutter-sm">
+      <span className="material-symbols-outlined text-on-surface-variant text-title-lg" aria-hidden="true">
+        map
+      </span>
+      <p className="font-body text-body-md text-on-surface-variant">
+        El mapa interactivo no está disponible ahora. Puedes consultar todos los excedentes y
+        donaciones directamente en la lista.
+      </p>
+    </section>
+  );
+
+  return (
+    <GoogleMapsWrapper
+      onUnavailable={props.onMapError}
+      fallback={props.fallbackContent ?? defaultFallback}
+    >
+      <GoogleMapInteractiveCanvas {...props} />
+    </GoogleMapsWrapper>
   );
 }

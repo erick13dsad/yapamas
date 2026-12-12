@@ -2,23 +2,29 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Perfil de usuario autenticado en Yapamas con rol y estado.",
+      "description": "Perfil de usuario autenticado en Yapamas. roles siempre empieza en ['ciudadano'] y admite como máximo un rol extra ('empresa' u 'organizacion').",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "nombre": { "type": "string", "minLength": 1, "maxLength": 120 },
         "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
-        "rol": { "type": "string", "enum": ["ciudadano", "comercio", "organizacion", "admin"] },
+        "foto_url": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": { "type": "string", "enum": ["ciudadano", "empresa", "organizacion"] }
+        },
         "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
         "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
         "creado_en": { "type": "string", "format": "date-time" },
         "actualizado_en": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "nombre", "email", "rol", "distrito", "estado", "creado_en", "actualizado_en"]
+      "required": ["uid", "nombre", "email", "foto_url", "roles", "distrito", "estado", "creado_en", "actualizado_en"]
     },
     "Business": {
       "title": "Business",
-      "description": "Establecimiento comercial registrado (datos internos incluyendo owner_uid, solo lectura autenticada).",
+      "description": "Establecimiento comercial registrado (datos internos incluyendo owner_uid y declaración de responsabilidad, solo lectura autenticada).",
       "type": "object",
       "properties": {
         "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -29,11 +35,12 @@
         "lat": { "type": "number" },
         "lng": { "type": "number" },
         "ubicacion_confirmada": { "type": "boolean" },
+        "declaracion_responsabilidad": { "type": "boolean" },
         "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
         "creado_en": { "type": "string", "format": "date-time" },
         "actualizado_en": { "type": "string", "format": "date-time" }
       },
-      "required": ["owner_uid", "nombre", "rubro", "distrito", "direccion", "lat", "lng", "ubicacion_confirmada", "estado", "creado_en", "actualizado_en"]
+      "required": ["owner_uid", "nombre", "rubro", "distrito", "direccion", "lat", "lng", "ubicacion_confirmada", "declaracion_responsabilidad", "estado", "creado_en", "actualizado_en"]
     },
     "PublicBusiness": {
       "title": "PublicBusiness",
@@ -65,6 +72,8 @@
         "beneficiarios_padron": { "type": "number" },
         "lat": { "type": "number" },
         "lng": { "type": "number" },
+        "ubicacion_confirmada": { "type": "boolean" },
+        "ubicacion_aproximada": { "type": "boolean" },
         "declaracion_representante": { "type": "boolean" },
         "fecha_declaracion": { "type": "string", "format": "date-time" },
         "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
@@ -232,7 +241,7 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "business_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "endpoint": { "type": "string", "enum": ["/api/ia/analizar-foto"] },
+        "endpoint": { "type": "string", "enum": ["/api/ia/analizar-foto", "/api/ia/explicar-donacion"] },
         "modelo": { "type": "string", "minLength": 1, "maxLength": 60 },
         "estado": { "type": "string", "enum": ["SUCCESS", "ERROR", "FALLBACK_MANUAL"] },
         "tiene_audio": { "type": "boolean" },
@@ -266,6 +275,83 @@
         "granted_at": { "type": "string", "format": "date-time" }
       },
       "required": ["granted_at"]
+    },
+    "AdminRecipient": {
+      "title": "AdminRecipient",
+      "description": "Directorio mínimo de UIDs de administradores activos para enrutar alertas de nuevas solicitudes de rol.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "activo": { "type": "boolean" },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "activo", "actualizado_en"]
+    },
+    "OrganizationDirectory": {
+      "title": "OrganizationDirectory",
+      "description": "Proyección sin PII de ollas comunes activas (nombre, distrito, coordenadas y beneficiarios) usada por el backend para priorizar donaciones.",
+      "type": "object",
+      "properties": {
+        "org_uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nombre": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "distrito": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "ubicacion_aproximada": { "type": "boolean" },
+        "beneficiarios_padron": { "type": "number" },
+        "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO"] },
+        "actualizado_en": { "type": "string", "format": "date-time" }
+      },
+      "required": ["org_uid", "nombre", "distrito", "lat", "lng", "beneficiarios_padron", "estado", "actualizado_en"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Notificación del buzón en tiempo real generada exclusivamente desde el servidor y filtrada por destino_uid y rol_destino.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "destino_uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rol_destino": { "type": "string", "enum": ["ciudadano", "empresa", "organizacion", "admin"] },
+        "tipo": {
+          "type": "string",
+          "enum": [
+            "NUEVA_DONACION_CERCANA",
+            "RESERVA_CONFIRMADA",
+            "RECORDATORIO_RECOGIDA",
+            "DONACION_CANCELADA_O_VENCIDA",
+            "NUEVA_RESERVA_VENTA",
+            "NUEVA_RESERVA_DONACION",
+            "RECOGIDA_CONFIRMADA",
+            "STOCK_AGOTADO",
+            "PUBLICACION_POR_VENCER_O_VENCIDA",
+            "PUBLICACION_ACTUALIZADA_O_CANCELADA",
+            "RESERVA_CANCELADA",
+            "ROL_CONCEDIDO",
+            "NUEVA_SOLICITUD_ROL"
+          ]
+        },
+        "titulo": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "mensaje": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "publication_id": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "reservation_id": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "explicacion_ia": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "raciones_estimadas": { "type": "number" },
+        "distancia_km": { "type": "number" },
+        "leida": { "type": "boolean" },
+        "creada_en": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "destino_uid",
+        "rol_destino",
+        "tipo",
+        "titulo",
+        "mensaje",
+        "publication_id",
+        "reservation_id",
+        "leida",
+        "creada_en"
+      ]
     }
   },
   "firestore": {
@@ -284,6 +370,10 @@
     "/organizations/{orgId}": {
       "schema": { "$ref": "#/entities/Organization" },
       "description": "Ollas comunes validadas y vinculadas a su representante."
+    },
+    "/organizations_directory/{orgId}": {
+      "schema": { "$ref": "#/entities/OrganizationDirectory" },
+      "description": "Directorio sin PII de ollas comunes activas para el ranking determinista de donaciones."
     },
     "/midis_ollas_padron/{codigo_olla_comun}": {
       "schema": { "$ref": "#/entities/MidisOllaPadron" },
@@ -312,6 +402,14 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Lista de administradores del sistema (solo lectura para dueño/admin, escritura bloqueada)."
+    },
+    "/admin_recipients/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecipient" },
+      "description": "UIDs de administradores activos para notificaciones de nuevas solicitudes de rol."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Buzón de notificaciones en tiempo real por usuario y rol activo (creadas únicamente desde el servidor; el usuario solo lee las suyas y solo actualiza 'leida')."
     }
   }
 }

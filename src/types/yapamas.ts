@@ -1,8 +1,10 @@
-export type UserRole = 'ciudadano' | 'comercio' | 'organizacion' | 'admin';
+export type GrantedUserRole = 'ciudadano' | 'empresa' | 'organizacion';
+export type UserRole = GrantedUserRole | 'admin';
 
 export type AppRoute =
   | 'catalogo'
   | 'publicacion'
+  | 'perfil'
   | 'reservas'
   | 'impacto'
   | 'comercio'
@@ -23,15 +25,23 @@ export interface UserProfile {
   uid: string;
   nombre: string;
   email: string;
-  rol: UserRole;
+  fotoUrl: string;
+  roles: GrantedUserRole[];
   distrito: string;
   estado: 'ACTIVO' | 'REVOCADO';
   comercioNombre?: string;
   comercioRuc?: string;
   comercioDireccion?: string;
+  comercioLat?: number;
+  comercioLng?: number;
   ollaCodigo?: string;
   ollaNombre?: string;
+  ollaDireccion?: string;
   ollaBeneficiarios?: number;
+  ollaLat?: number;
+  ollaLng?: number;
+  ollaUbicacionConfirmada?: boolean;
+  ollaUbicacionAproximada?: boolean;
 }
 
 export interface SurplusItem {
@@ -57,7 +67,7 @@ export interface SurplusItem {
   pickupWindow: string;
   imageUrl: string;
   imageAlt: string;
-  status: 'AVAILABLE' | 'RESERVED' | 'COMPLETED' | 'EXPIRED';
+  status: 'AVAILABLE' | 'RESERVED' | 'COMPLETED' | 'EXPIRED' | 'CANCELLED';
   aiConfidence?: number;
   requiresReview?: boolean;
   priorityLabel?: string;
@@ -206,4 +216,36 @@ export interface ManagedEntity {
   ownerUid?: string;
   status: 'ACTIVO' | 'REVOCADO';
   detail: string;
+}
+
+export type NotificationType =
+  | 'NUEVA_DONACION_CERCANA'
+  | 'RESERVA_CONFIRMADA'
+  | 'RECORDATORIO_RECOGIDA'
+  | 'DONACION_CANCELADA_O_VENCIDA'
+  | 'NUEVA_RESERVA_VENTA'
+  | 'NUEVA_RESERVA_DONACION'
+  | 'RECOGIDA_CONFIRMADA'
+  | 'STOCK_AGOTADO'
+  | 'PUBLICACION_POR_VENCER_O_VENCIDA'
+  | 'PUBLICACION_ACTUALIZADA_O_CANCELADA'
+  | 'RESERVA_CANCELADA'
+  | 'ROL_CONCEDIDO'
+  | 'NUEVA_SOLICITUD_ROL';
+
+export interface AppNotification {
+  id: string;
+  destinoUid: string;
+  rolDestino: UserRole;
+  tipo: NotificationType;
+  titulo: string;
+  mensaje: string;
+  publicationId: string;
+  reservationId: string;
+  explicacionIa?: string;
+  racionesEstimadas?: number;
+  distanciaKm?: number;
+  leida: boolean;
+  creadaEnMs: number;
+  creadaEnLabel: string;
 }

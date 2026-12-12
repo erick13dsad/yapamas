@@ -1,6 +1,7 @@
 import { signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
+  deleteField,
   doc,
   getCountFromServer,
   getDoc,
@@ -29,6 +30,7 @@ import {
 import type {
   AiLogRecord,
   FoodCategory,
+  GrantedUserRole,
   ImpactMetrics,
   ManagedEntity,
   MidisLookupResult,
@@ -38,7 +40,6 @@ import type {
   Reservation,
   SurplusItem,
   UserProfile,
-  UserRole,
 } from '../types/yapamas';
 import {
   normalizeMidisCode,
@@ -56,6 +57,7 @@ export interface BusinessRecord {
   lat: number;
   lng: number;
   ubicacion_confirmada: boolean;
+  declaracion_responsabilidad: boolean;
   estado: 'ACTIVO' | 'REVOCADO';
 }
 
@@ -70,6 +72,8 @@ export interface OrganizationRecord {
   beneficiarios_padron: number;
   lat: number;
   lng: number;
+  ubicacion_confirmada: boolean;
+  ubicacion_aproximada: boolean;
   declaracion_representante: boolean;
   estado: 'ACTIVO' | 'REVOCADO';
 }
@@ -349,6 +353,7 @@ export async function loadUserProfileBundle(uid: string): Promise<{
         lat: Number(b.lat),
         lng: Number(b.lng),
         ubicacion_confirmada: Boolean(b.ubicacion_confirmada),
+        declaracion_responsabilidad: Boolean(b.declaracion_responsabilidad ?? true),
         estado: b.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
       };
     }
@@ -360,6 +365,16 @@ export async function loadUserProfileBundle(uid: string): Promise<{
     const orgSnap = await getDoc(doc(db, 'organizations', uid));
     if (orgSnap.exists()) {
       const o = orgSnap.data();
+      const ubicacionConfirmada =
+        typeof o.ubicacion_confirmada === 'boolean'
+          ? o.ubicacion_confirmada
+          : typeof o.ubicacion_aproximada === 'boolean'
+          ? !o.ubicacion_aproximada
+          : false;
+      const ubicacionAproximada =
+        typeof o.ubicacion_aproximada === 'boolean'
+          ? o.ubicacion_aproximada
+          : !ubicacionConfirmada;
       organization = {
         id: orgSnap.id,
         owner_uid: String(o.owner_uid),
@@ -371,6 +386,8 @@ export async function loadUserProfileBundle(uid: string): Promise<{
         beneficiarios_padron: Number(o.beneficiarios_padron),
         lat: Number(o.lat),
         lng: Number(o.lng),
+        ubicacion_confirmada: ubicacionConfirmada,
+        ubicacion_aproximada: ubicacionAproximada,
         declaracion_representante: Boolean(o.declaracion_representante),
         estado: o.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
       };
@@ -379,275 +396,91 @@ export async function loadUserProfileBundle(uid: string): Promise<{
     handleFirestoreError(error, OperationType.GET, `organizations/${uid}`);
   }
 
+  const parsedRoles: GrantedUserRole[] = ['ciudadano'];
+  if (Array.isArray(u.roles)) {
+    if (u.roles.includes('empresa') && business?.estado === 'ACTIVO') {
+      parsedRoles.push('empresa');
+    } else if (u.roles.includes('organizacion') && organization?.estado === 'ACTIVO') {
+      parsedRoles.push('organizacion');
+    }
+  }
+
   const profile: UserProfile = {
     uid: String(u.uid),
     nombre: String(u.nombre),
     email: String(u.email),
-    rol: u.rol as UserRole,
+    fotoUrl: typeof u.foto_url === 'string' ? u.foto_url : '',
+    roles: parsedRoles,
     distrito: String(u.distrito),
     estado: u.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
-    comercioNombre: business?.nombre,
-    comercioRuc: business?.rubro,
-    comercioDireccion: business?.direccion,
-    ollaCodigo: organization?.codigo_olla_comun,
-    ollaNombre: organization?.nombre,
-    ollaBeneficiarios: organization?.beneficiarios_padron,
+    comercioNombre: business?.estado === 'ACTIVO' ? business.nombre : undefined,
+    comercioRuc: business?.estado === 'ACTIVO' ? business.rubro : undefined,
+    comercioDireccion: business?.estado === 'ACTIVO' ? business.direccion : undefined,
+    comercioLat: business?.estado === 'ACTIVO' ? business.lat : undefined,
+    comercioLng: business?.estado === 'ACTIVO' ? business.lng : undefined,
+    ollaCodigo: organization?.estado === 'ACTIVO' ? organization.codigo_olla_comun : undefined,
+    ollaNombre: organization?.estado === 'ACTIVO' ? organization.nombre : undefined,
+    ollaDireccion: organization?.estado === 'ACTIVO' ? organization.direccion : undefined,
+    ollaBeneficiarios: organization?.estado === 'ACTIVO' ? organization.beneficiarios_padron : undefined,
+    ollaLat: organization?.estado === 'ACTIVO' ? organization.lat : undefined,
+    ollaLng: organization?.estado === 'ACTIVO' ? organization.lng : undefined,
+    ollaUbicacionConfirmada:
+      organization?.estado === 'ACTIVO' ? organization.ubicacion_confirmada : undefined,
+    ollaUbicacionAproximada:
+      organization?.estado === 'ACTIVO' ? organization.ubicacion_aproximada : undefined,
   };
 
   return { profile, business, organization, isAdmin: isAdminFlag };
 }
 
-export interface RegisterProfileInput {
+export interface RegisterCitizenInput {
   uid: string;
   nombre: string;
   email: string;
-  rol: 'ciudadano' | 'comercio' | 'organizacion';
   distrito: string;
-  comercioNombre?: string;
-  comercioRubro?: string;
-  comercioDireccion?: string;
-  ollaCodigo?: string;
-  declaracionRepresentante?: boolean;
+  fotoUrl?: string;
 }
 
-export async function registerUserProfileInFirestore(input: RegisterProfileInput): Promise<void> {
-  if (input.rol === 'organizacion') {
-    if (!input.declaracionRepresentante) {
-      throw new Error('Debes confirmar la declaración de representante para registrar la olla común.');
-    }
-
-    const codigoOlla = normalizeMidisCode(input.ollaCodigo);
-    if (codigoOlla.length < 3) {
-      throw new Error('Ingresa y valida un código oficial de olla común del padrón MIDIS.');
-    }
-
-    const padronRef = doc(db, 'midis_ollas_padron', codigoOlla);
-    const orgRef = doc(db, 'organizations', input.uid);
-    const userRef = doc(db, 'users', input.uid);
-
-    try {
-      await runTransaction(db, async (tx) => {
-        const [padronSnap, existingOrgSnap] = await Promise.all([
-          tx.get(padronRef),
-          tx.get(orgRef),
-        ]);
-
-        if (!padronSnap.exists()) {
-          throw new Error(
-            'El código ingresado no existe en el padrón MIDIS de Firestore. Verifica el código o solicita al administrador importar el padrón.'
-          );
-        }
-
-        if (existingOrgSnap.exists()) {
-          throw new Error('Tu cuenta ya tiene una organización registrada.');
-        }
-
-        const p = padronSnap.data();
-        if (String(p.estado) !== 'ACTIVO') {
-          throw new Error('Esta olla común no está ACTIVA en el padrón MIDIS.');
-        }
-
-        if (Boolean(p.revocada_por_admin)) {
-          throw new Error('Este código fue revocado por administración y se encuentra bloqueado.');
-        }
-
-        if (typeof p.reclamado_por_uid === 'string' && p.reclamado_por_uid.length > 0) {
-          throw new Error(
-            'Este código de olla común ya fue reclamado por otra cuenta. No se permiten registros duplicados.'
-          );
-        }
-
-        const oficialCodigo = normalizeMidisCode(p.codigo_olla_comun ?? codigoOlla);
-        const oficialUbigeo = normalizeUbigeoString(p.ubigeo);
-        const oficialDistrito = clampStr(String(p.distrito || input.distrito), 80, input.distrito);
-        const oficialNombre = clampStr(String(p.nombre || 'Olla Común'), 160, 'Olla Común');
-        const oficialDireccion = clampStr(
-          String(p.direccion || `${oficialDistrito}, Lima Metropolitana`),
-          250,
-          `${oficialDistrito}, Lima Metropolitana`
-        );
-        const fallbackCoords = getDistrictCoords(oficialDistrito);
-        const lat =
-          typeof p.lat === 'number' && p.lat >= -13.0 && p.lat <= -11.0
-            ? p.lat
-            : fallbackCoords.lat;
-        const lng =
-          typeof p.lng === 'number' && p.lng >= -78.0 && p.lng <= -76.0
-            ? p.lng
-            : fallbackCoords.lng;
-
-        // 1. Atomically lock the MIDIS registry code to this representative UID
-        tx.update(padronRef, {
-          reclamado_por_uid: input.uid,
-          reclamado_en: serverTimestamp(),
-        });
-
-        // 2. Create organization profile with string codigo_olla_comun & string ubigeo
-        tx.set(orgRef, {
-          owner_uid: input.uid,
-          codigo_olla_comun: oficialCodigo,
-          nombre: oficialNombre,
-          distrito: oficialDistrito,
-          direccion: oficialDireccion,
-          ubigeo: oficialUbigeo,
-          beneficiarios_padron: Math.max(1, Math.min(5000, Number(p.beneficiarios_padron || 1))),
-          lat,
-          lng,
-          declaracion_representante: true,
-          fecha_declaracion: serverTimestamp(),
-          estado: 'ACTIVO',
-          actualizado_en: serverTimestamp(),
-        });
-
-        // 3. Create user account linked to the organization
-        tx.set(userRef, {
-          uid: input.uid,
-          nombre: clampStr(input.nombre, 120, 'Representante'),
-          email: clampStr(input.email, 160, 'usuario@yapamas.pe'),
-          rol: 'organizacion',
-          distrito: oficialDistrito,
-          estado: 'ACTIVO',
-          creado_en: serverTimestamp(),
-          actualizado_en: serverTimestamp(),
-        });
-      });
-      return;
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
-        handleFirestoreError(error, OperationType.WRITE, `midis_ollas_padron/${codigoOlla}`);
-      }
-      throw error;
-    }
-  }
-
-  const coords = getDistrictCoords(input.distrito);
-  const batch = writeBatch(db);
-
+/**
+ * Registration ALWAYS creates a citizen-only account (`roles: ['ciudadano']`).
+ * No role parameter is accepted from the client.
+ */
+export async function registerCitizenProfileInFirestore(
+  input: RegisterCitizenInput
+): Promise<void> {
   const userRef = doc(db, 'users', input.uid);
-  batch.set(userRef, {
-    uid: input.uid,
-    nombre: clampStr(input.nombre, 120, 'Usuario Yapamas'),
-    email: clampStr(input.email, 160, 'usuario@yapamas.pe'),
-    rol: input.rol,
-    distrito: clampStr(input.distrito, 80, 'Surquillo'),
-    estado: 'ACTIVO',
-    creado_en: serverTimestamp(),
-    actualizado_en: serverTimestamp(),
-  });
-
-  if (input.rol === 'comercio') {
-    const bizRef = doc(db, 'businesses', input.uid);
-    const pubBizRef = doc(db, 'public_businesses', input.uid);
-    const bizNombre = clampStr(input.comercioNombre || 'Mi Comercio Local', 120, 'Mi Comercio Local');
-    const bizRubro = clampStr(input.comercioRubro || 'Panadería', 80, 'Panadería');
-    const bizDistrito = clampStr(input.distrito, 80, 'Surquillo');
-    const bizDireccion = clampStr(
-      input.comercioDireccion || `Av. Principal 120, ${input.distrito}`,
-      200,
-      'Surquillo'
-    );
-
-    batch.set(bizRef, {
-      owner_uid: input.uid,
-      nombre: bizNombre,
-      rubro: bizRubro,
-      distrito: bizDistrito,
-      direccion: bizDireccion,
-      lat: coords.lat,
-      lng: coords.lng,
-      ubicacion_confirmada: true,
+  try {
+    await setDoc(userRef, {
+      uid: input.uid,
+      nombre: clampStr(input.nombre, 120, 'Ciudadano Yapamas'),
+      email: clampStr(input.email, 160, 'usuario@yapamas.pe'),
+      foto_url: clampStr(input.fotoUrl || '', 500, ''),
+      roles: ['ciudadano'],
+      distrito: clampStr(input.distrito, 80, 'Surquillo'),
       estado: 'ACTIVO',
       creado_en: serverTimestamp(),
       actualizado_en: serverTimestamp(),
     });
-
-    batch.set(pubBizRef, {
-      nombre: bizNombre,
-      rubro: bizRubro,
-      distrito: bizDistrito,
-      direccion: bizDireccion,
-      lat: coords.lat,
-      lng: coords.lng,
-      estado: 'ACTIVO',
-      actualizado_en: serverTimestamp(),
-    });
-  }
-
-  try {
-    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${input.uid}`);
+    handleFirestoreError(error, OperationType.CREATE, `users/${input.uid}`);
   }
 }
 
-export async function switchAdminActiveRole(
+/**
+ * Users can ONLY edit their basic citizen profile fields (nombre, distrito, foto_url).
+ * Firestore Security Rules strictly block edits to roles or estado.
+ */
+export async function updateBasicCitizenProfileInFirestore(
   uid: string,
-  nextRole: UserRole,
-  currentProfile: UserProfile
+  input: { nombre: string; distrito: string; fotoUrl: string }
 ): Promise<void> {
   try {
     await updateDoc(doc(db, 'users', uid), {
-      rol: nextRole,
+      nombre: clampStr(input.nombre, 120, 'Ciudadano Yapamas'),
+      distrito: clampStr(input.distrito, 80, 'Surquillo'),
+      foto_url: clampStr(input.fotoUrl || '', 500, ''),
       actualizado_en: serverTimestamp(),
     });
-
-    if (nextRole === 'comercio') {
-      const bizRef = doc(db, 'businesses', uid);
-      const pubBizRef = doc(db, 'public_businesses', uid);
-      const bizSnap = await getDoc(bizRef);
-      if (!bizSnap.exists()) {
-        const coords = getDistrictCoords(currentProfile.distrito || 'Surquillo');
-        const dist = currentProfile.distrito || 'Surquillo';
-        const batch = writeBatch(db);
-        batch.set(bizRef, {
-          owner_uid: uid,
-          nombre: 'Panadería El Trigal',
-          rubro: 'Panadería',
-          distrito: dist,
-          direccion: 'Jr. Dante 420, Surquillo',
-          lat: coords.lat,
-          lng: coords.lng,
-          ubicacion_confirmada: true,
-          estado: 'ACTIVO',
-          creado_en: serverTimestamp(),
-          actualizado_en: serverTimestamp(),
-        });
-        batch.set(pubBizRef, {
-          nombre: 'Panadería El Trigal',
-          rubro: 'Panadería',
-          distrito: dist,
-          direccion: 'Jr. Dante 420, Surquillo',
-          lat: coords.lat,
-          lng: coords.lng,
-          estado: 'ACTIVO',
-          actualizado_en: serverTimestamp(),
-        });
-        await batch.commit();
-      }
-    }
-
-    if (nextRole === 'organizacion') {
-      const orgRef = doc(db, 'organizations', uid);
-      const orgSnap = await getDoc(orgRef);
-      if (!orgSnap.exists()) {
-        const coords = getDistrictCoords(currentProfile.distrito || 'Surquillo');
-        await setDoc(orgRef, {
-          owner_uid: uid,
-          codigo_olla_comun: 'OC-150141-042',
-          nombre: 'Olla Común Santa Rosa',
-          distrito: currentProfile.distrito || 'Surquillo',
-          direccion: 'AA.HH. Villa Victoria Mz. C Lt. 12, Surquillo',
-          ubigeo: coords.ubigeo,
-          beneficiarios_padron: 85,
-          lat: coords.lat,
-          lng: coords.lng,
-          declaracion_representante: true,
-          fecha_declaracion: serverTimestamp(),
-          estado: 'ACTIVO',
-          actualizado_en: serverTimestamp(),
-        });
-      }
-    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
   }
@@ -676,9 +509,13 @@ export async function uploadPublicationPhoto(
 export function mapPublicationDocToSurplusItem(
   docId: string,
   data: Record<string, unknown>,
-  refDistrict = 'Surquillo'
+  refDistrict = 'Surquillo',
+  refOrigin?: { lat: number; lng: number } | null
 ): SurplusItem {
-  const refCoords = getDistrictCoords(refDistrict);
+  const refCoords =
+    refOrigin && Number.isFinite(refOrigin.lat) && Number.isFinite(refOrigin.lng)
+      ? refOrigin
+      : getDistrictCoords(refDistrict);
   const lat = Number(data.lat ?? -12.1118);
   const lng = Number(data.lng ?? -77.0125);
   const totalQty = Number(data.cantidad_total ?? 1);
@@ -941,7 +778,7 @@ export async function createManualPublicationInFirestore(
 export async function seedSamplePublicationsInFirestore(
   ownerUid: string,
   business: BusinessRecord
-): Promise<number> {
+): Promise<{ total: number; donationIds: string[] }> {
   const samples: ManualPublicationInput[] = [
     {
       producto: 'Pack Pan Francés (12 u.)',
@@ -1047,9 +884,14 @@ export async function seedSamplePublicationsInFirestore(
     actualizado_en: serverTimestamp(),
   });
 
+  const donationIds: string[] = [];
+
   for (const s of samples) {
     const refDoc = doc(collection(db, 'publications'));
     const publicRefDoc = doc(db, 'public_publications', refDoc.id);
+    if (s.modalidad === 'DONACION') {
+      donationIds.push(refDoc.id);
+    }
     const commonPublic = {
       business_id: business.id,
       business_name: clampStr(business.nombre, 120, 'Panadería El Trigal'),
@@ -1086,7 +928,7 @@ export async function seedSamplePublicationsInFirestore(
 
   try {
     await batch.commit();
-    return samples.length;
+    return { total: samples.length, donationIds };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'publications');
   }
@@ -1142,16 +984,23 @@ export async function reservePublicationTransaction(
       const nextStatus = remainingAfter === 0 ? 'RESERVED' : 'AVAILABLE';
 
       const modalidad: PublicationMode = p.modalidad === 'DONACION' ? 'DONACION' : 'VENTA';
+      if (modalidad === 'DONACION' && !user.roles.includes('organizacion')) {
+        throw new Error('Solo cuentas con rol organización (olla común verificada) pueden reservar donaciones.');
+      }
+      if (modalidad === 'VENTA' && !user.roles.includes('ciudadano')) {
+        throw new Error('Tu cuenta requiere el rol ciudadano activo para reservar ofertas de venta.');
+      }
+
       const origPrice = Number(p.precio_original);
       const recPrice = modalidad === 'DONACION' ? 0 : Number(p.precio_recuperativo);
       const totalPrice = modalidad === 'DONACION' ? 0 : Number((recPrice * qty).toFixed(2));
       const pickupWindow = `${String(p.recogida_desde)}–${String(p.recogida_hasta)}`;
       const requesterName =
-        user.rol === 'organizacion'
+        modalidad === 'DONACION'
           ? clampStr(user.ollaNombre || user.nombre, 120, 'Olla Común')
           : clampStr(user.nombre, 120, 'Ciudadano');
       const requesterType: 'CIUDADANO' | 'ORGANIZACION' =
-        user.rol === 'organizacion' ? 'ORGANIZACION' : 'CIUDADANO';
+        modalidad === 'DONACION' ? 'ORGANIZACION' : 'CIUDADANO';
 
       tx.set(resRef, {
         publication_id: publicationId,
@@ -1556,8 +1405,12 @@ export async function releaseMidisCodeClaimInFirestore(
         const userRef = doc(db, 'users', ownerUid);
         const userSnap = await getDoc(userRef);
         if (userSnap.exists()) {
+          const uData = userSnap.data();
           batch.update(userRef, {
-            estado: 'REVOCADO',
+            roles: ['ciudadano'],
+            estado: 'ACTIVO',
+            foto_url: typeof uData.foto_url === 'string' ? uData.foto_url : '',
+            rol: deleteField(),
             actualizado_en: serverTimestamp(),
           });
         }
@@ -1567,6 +1420,112 @@ export async function releaseMidisCodeClaimInFirestore(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `midis_ollas_padron/${codigo}`);
+  }
+}
+
+export interface RoleMigrationSummary {
+  totalUsersChecked: number;
+  migratedUsers: number;
+  keptEmpresa: number;
+  keptOrganizacion: number;
+  resetToCiudadanoOnly: number;
+}
+
+/**
+ * Admin-only migration utility: resets all existing /users documents to
+ * `roles: ['ciudadano']` unless they have a valid ACTIVO record in /businesses/{uid}
+ * or /organizations/{uid}, strips legacy `rol`, and backfills missing `foto_url`
+ * and `declaracion_responsabilidad` fields.
+ */
+export async function migrateLegacyUserRolesInFirestore(): Promise<RoleMigrationSummary> {
+  try {
+    const [usersSnap, bizSnap, orgSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(500))),
+      getDocs(query(collection(db, 'businesses'), where('estado', 'in', ['ACTIVO', 'REVOCADO']), limit(500))),
+      getDocs(query(collection(db, 'organizations'), where('estado', 'in', ['ACTIVO', 'REVOCADO']), limit(500))),
+    ]);
+
+    const activeBusinessUids = new Set<string>();
+    const businessesNeedingDecl: string[] = [];
+    bizSnap.forEach((d) => {
+      const b = d.data();
+      if (b.estado === 'ACTIVO' && String(b.owner_uid || d.id) === d.id) {
+        activeBusinessUids.add(d.id);
+      }
+      if (b.declaracion_responsabilidad !== true) {
+        businessesNeedingDecl.push(d.id);
+      }
+    });
+
+    const activeOrgUids = new Set<string>();
+    orgSnap.forEach((d) => {
+      const o = d.data();
+      if (o.estado === 'ACTIVO' && o.declaracion_representante === true && String(o.owner_uid || d.id) === d.id) {
+        activeOrgUids.add(d.id);
+      }
+    });
+
+    const summary: RoleMigrationSummary = {
+      totalUsersChecked: usersSnap.size,
+      migratedUsers: 0,
+      keptEmpresa: 0,
+      keptOrganizacion: 0,
+      resetToCiudadanoOnly: 0,
+    };
+
+    const batch = writeBatch(db);
+    let pendingWrites = 0;
+
+    for (const bizId of businessesNeedingDecl) {
+      batch.update(doc(db, 'businesses', bizId), {
+        declaracion_responsabilidad: true,
+        actualizado_en: serverTimestamp(),
+      });
+      pendingWrites += 1;
+    }
+
+    usersSnap.forEach((uDoc) => {
+      const data = uDoc.data();
+      const uid = uDoc.id;
+
+      let targetRoles: GrantedUserRole[] = ['ciudadano'];
+      if (activeBusinessUids.has(uid)) {
+        targetRoles = ['ciudadano', 'empresa'];
+        summary.keptEmpresa += 1;
+      } else if (activeOrgUids.has(uid)) {
+        targetRoles = ['ciudadano', 'organizacion'];
+        summary.keptOrganizacion += 1;
+      } else {
+        summary.resetToCiudadanoOnly += 1;
+      }
+
+      const currentRoles = Array.isArray(data.roles) ? data.roles : [];
+      const needsUpdate =
+        'rol' in data ||
+        typeof data.foto_url !== 'string' ||
+        currentRoles.length !== targetRoles.length ||
+        currentRoles.some((r, idx) => r !== targetRoles[idx]);
+
+      if (needsUpdate) {
+        batch.update(doc(db, 'users', uid), {
+          roles: targetRoles,
+          foto_url: typeof data.foto_url === 'string' ? data.foto_url : '',
+          estado: data.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+          rol: deleteField(),
+          actualizado_en: serverTimestamp(),
+        });
+        summary.migratedUsers += 1;
+        pendingWrites += 1;
+      }
+    });
+
+    if (pendingWrites > 0) {
+      await batch.commit();
+    }
+
+    return summary;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'users');
   }
 }
 
@@ -1671,4 +1630,239 @@ export async function loadRecentAiLogs(isAdmin: boolean, uid: string): Promise<A
     handleFirestoreError(error, OperationType.LIST, 'ai_logs');
   }
 }
+
+/**
+ * Allows the owning empresa to mark an active publication as EXPIRED or CANCELLED
+ * atomically in both `publications` and `public_publications`.
+ */
+export async function updatePublicationStatusByMerchant(
+  publicationId: string,
+  nextStatus: 'CANCELLED' | 'EXPIRED'
+): Promise<void> {
+  const pubRef = doc(db, 'publications', publicationId);
+  const publicPubRef = doc(db, 'public_publications', publicationId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [pubSnap, publicPubSnap] = await Promise.all([tx.get(pubRef), tx.get(publicPubRef)]);
+      if (!pubSnap.exists()) throw new Error('Publicación no encontrada.');
+      const p = pubSnap.data();
+      if (p.estado === 'COMPLETED' || p.estado === 'CANCELLED') {
+        throw new Error('Esta publicación ya finalizó y no puede modificarse.');
+      }
+
+      tx.update(pubRef, {
+        estado: nextStatus,
+        actualizado_en: serverTimestamp(),
+      });
+
+      if (publicPubSnap.exists()) {
+        tx.update(publicPubRef, {
+          cantidad_reservada: Number(p.cantidad_reservada ?? 0),
+          cantidad_entregada: Number(p.cantidad_entregada ?? 0),
+          estado: nextStatus,
+          actualizado_en: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Missing or insufficient permissions')) {
+      handleFirestoreError(error, OperationType.UPDATE, `publications/${publicationId}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Silently ensures `admin_recipients` and `organizations_directory` projections are
+ * populated for pre-existing accounts so server notification triggers route accurately.
+ */
+export async function ensureNotificationDirectoriesSynced(
+  uid: string,
+  isAdmin: boolean,
+  isOrganization: boolean
+): Promise<void> {
+  try {
+    if (isAdmin) {
+      const adminRecRef = doc(db, 'admin_recipients', uid);
+      const snap = await getDoc(adminRecRef);
+      if (!snap.exists()) {
+        await setDoc(adminRecRef, {
+          uid,
+          activo: true,
+          actualizado_en: serverTimestamp(),
+        });
+      }
+
+      // Backfill existing organizations into organizations_directory
+      const orgSnap = await getDocs(
+        query(collection(db, 'organizations'), where('estado', 'in', ['ACTIVO', 'REVOCADO']), limit(50))
+      );
+      const batch = writeBatch(db);
+      let writes = 0;
+      for (const orgDoc of orgSnap.docs) {
+        const dirRef = doc(db, 'organizations_directory', orgDoc.id);
+        const dirSnap = await getDoc(dirRef);
+        if (!dirSnap.exists()) {
+          const o = orgDoc.data();
+          batch.set(dirRef, {
+            org_uid: orgDoc.id,
+            nombre: clampStr(String(o.nombre || 'Olla Común'), 160, 'Olla Común'),
+            distrito: clampStr(String(o.distrito || 'Lima'), 80, 'Lima'),
+            lat: Number(o.lat ?? -12.1118),
+            lng: Number(o.lng ?? -77.0125),
+            ubicacion_aproximada: Boolean(o.ubicacion_aproximada ?? true),
+            beneficiarios_padron: Math.max(1, Math.min(5000, Math.round(Number(o.beneficiarios_padron ?? 40)))),
+            estado: o.estado === 'REVOCADO' ? 'REVOCADO' : 'ACTIVO',
+            actualizado_en: serverTimestamp(),
+          });
+          writes += 1;
+        }
+      }
+      if (writes > 0) {
+        await batch.commit();
+      }
+    } else if (isOrganization) {
+      const dirRef = doc(db, 'organizations_directory', uid);
+      const dirSnap = await getDoc(dirRef);
+      if (!dirSnap.exists()) {
+        const orgSnap = await getDoc(doc(db, 'organizations', uid));
+        if (orgSnap.exists() && orgSnap.data().estado === 'ACTIVO') {
+          const o = orgSnap.data();
+          await setDoc(dirRef, {
+            org_uid: uid,
+            nombre: clampStr(String(o.nombre || 'Olla Común'), 160, 'Olla Común'),
+            distrito: clampStr(String(o.distrito || 'Lima'), 80, 'Lima'),
+            lat: Number(o.lat ?? -12.1118),
+            lng: Number(o.lng ?? -77.0125),
+            ubicacion_aproximada: Boolean(o.ubicacion_aproximada ?? true),
+            beneficiarios_padron: Math.max(1, Math.min(5000, Math.round(Number(o.beneficiarios_padron ?? 40)))),
+            estado: 'ACTIVO',
+            actualizado_en: serverTimestamp(),
+          });
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Notification directories sync skipped:', err);
+  }
+}
+
+/**
+ * Allows an active organization representative to confirm their exact pin location
+ * via Google Maps, clearing `ubicacion_aproximada` and updating `organizations_directory`
+ * so server Haversine donation ranking uses the exact coordinates.
+ */
+export async function confirmOrganizationLocationInFirestore(
+  uid: string,
+  input: { direccion: string; lat: number; lng: number }
+): Promise<void> {
+  const cleanLat = Number(Math.max(-12.95, Math.min(-11.05, input.lat)).toFixed(6));
+  const cleanLng = Number(Math.max(-77.95, Math.min(-76.05, input.lng)).toFixed(6));
+  const cleanAddress = clampStr(input.direccion, 250, 'Lima Metropolitana');
+
+  const orgRef = doc(db, 'organizations', uid);
+  const dirRef = doc(db, 'organizations_directory', uid);
+
+  try {
+    const dirSnap = await getDoc(dirRef);
+    const batch = writeBatch(db);
+    batch.update(orgRef, {
+      direccion: cleanAddress,
+      lat: cleanLat,
+      lng: cleanLng,
+      ubicacion_confirmada: true,
+      ubicacion_aproximada: false,
+      actualizado_en: serverTimestamp(),
+    });
+    if (dirSnap.exists()) {
+      batch.update(dirRef, {
+        lat: cleanLat,
+        lng: cleanLng,
+        ubicacion_aproximada: false,
+        actualizado_en: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `organizations/${uid}`);
+  }
+}
+
+export interface MapBusinessPin {
+  id: string;
+  nombre: string;
+  rubro: string;
+  distrito: string;
+  direccion: string;
+  lat: number;
+  lng: number;
+}
+
+export interface MapOrganizationPin {
+  org_uid: string;
+  nombre: string;
+  distrito: string;
+  lat: number;
+  lng: number;
+  beneficiarios_padron: number;
+  ubicacion_aproximada: boolean;
+}
+
+/**
+ * Loads active businesses from PII-free `public_businesses` for map display.
+ */
+export async function loadPublicBusinessesForMap(): Promise<MapBusinessPin[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'public_businesses'), where('estado', '==', 'ACTIVO'), limit(50))
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          nombre: String(data.nombre || 'Comercio Yapamas'),
+          rubro: String(data.rubro || 'Alimentos'),
+          distrito: String(data.distrito || 'Lima'),
+          direccion: String(data.direccion || ''),
+          lat: Number(data.lat ?? -12.1118),
+          lng: Number(data.lng ?? -77.0125),
+        };
+      })
+      .filter((b) => Number.isFinite(b.lat) && Number.isFinite(b.lng));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Loads active organizations from PII-free `organizations_directory` (accessible to empresa & admin)
+ * including `ubicacion_aproximada` so approximate locations are clearly badged on the map.
+ */
+export async function loadActiveOrganizationsDirectoryForMap(): Promise<MapOrganizationPin[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'organizations_directory'), where('estado', '==', 'ACTIVO'), limit(50))
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          org_uid: String(data.org_uid || d.id),
+          nombre: String(data.nombre || 'Olla Común'),
+          distrito: String(data.distrito || 'Lima'),
+          lat: Number(data.lat ?? -12.1118),
+          lng: Number(data.lng ?? -77.0125),
+          beneficiarios_padron: Math.max(1, Math.round(Number(data.beneficiarios_padron ?? 40))),
+          ubicacion_aproximada: Boolean(data.ubicacion_aproximada ?? true),
+        };
+      })
+      .filter((o) => Number.isFinite(o.lat) && Number.isFinite(o.lng));
+  } catch {
+    return [];
+  }
+}
+
+
 

@@ -8,6 +8,8 @@ import type {
   MidisPadronStats,
 } from '../types/yapamas';
 
+import type { RoleMigrationSummary } from '../services/yapamasFirestore';
+
 interface AdminPanelViewProps {
   impact: ImpactMetrics;
   entities: ManagedEntity[];
@@ -16,7 +18,7 @@ interface AdminPanelViewProps {
   loadingPadron: boolean;
   aiLogs: AiLogRecord[];
   loadingAiLogs: boolean;
-  onToggleEntityStatus: (entityId: string, nextStatus: 'ACTIVO' | 'REVOCADO') => Promise<void>;
+  onToggleEntityStatus: (entity: ManagedEntity, nextStatus: 'ACTIVO' | 'REVOCADO') => Promise<void>;
   onImportMidisPadron: (
     onProgress: (progress: MidisImportProgress) => void
   ) => Promise<{
@@ -27,6 +29,7 @@ interface AdminPanelViewProps {
   }>;
   onLookupMidisCode: (code: string) => Promise<MidisLookupResult>;
   onReleaseMidisCode: (codigo: string, orgDocId?: string) => Promise<void>;
+  onMigrateUserRoles: () => Promise<RoleMigrationSummary>;
 }
 
 export function AdminPanelView({
@@ -41,10 +44,12 @@ export function AdminPanelView({
   onImportMidisPadron,
   onLookupMidisCode,
   onReleaseMidisCode,
+  onMigrateUserRoles,
 }: AdminPanelViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [migratingRoles, setMigratingRoles] = useState(false);
 
   // Admin-only 500-batch importer state
   const [importing, setImporting] = useState(false);
@@ -61,18 +66,36 @@ export function AdminPanelView({
     setBusyId(ent.id);
     const nextStatus: 'ACTIVO' | 'REVOCADO' = ent.status === 'ACTIVO' ? 'REVOCADO' : 'ACTIVO';
     try {
-      await onToggleEntityStatus(ent.id, nextStatus);
+      await onToggleEntityStatus(ent, nextStatus);
       setStatusMsg(
         nextStatus === 'REVOCADO'
-          ? `Acceso revocado para ${ent.name}.`
-          : `Acceso reactivado para ${ent.name}.`
+          ? `Rol revocado para ${ent.name}. Su cuenta perdió acceso al panel correspondiente y volvió a ciudadano.`
+          : `Rol reactivado para ${ent.name}.`
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'No pudimos actualizar el estado de esta cuenta.'
+        err instanceof Error ? err.message : 'No pudimos actualizar el rol de esta cuenta.'
       );
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleMigrateRoles = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setMigratingRoles(true);
+    try {
+      const res = await onMigrateUserRoles();
+      setStatusMsg(
+        `Migración completada: ${res.totalUsersChecked} usuarios revisados, ${res.migratedUsers} actualizados (${res.keptEmpresa} empresa, ${res.keptOrganizacion} organización, ${res.resetToCiudadanoOnly} solo ciudadano).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No pudimos ejecutar la migración de roles.'
+      );
+    } finally {
+      setMigratingRoles(false);
     }
   };
 
@@ -258,7 +281,7 @@ export function AdminPanelView({
                             : 'bg-primary text-on-primary neu-primary'
                         }`}
                       >
-                        {busy ? 'Actualizando...' : isActive ? 'Revocar acceso' : 'Reactivar'}
+                        {busy ? 'Actualizando...' : isActive ? 'Revocar rol' : 'Reactivar rol'}
                       </button>
 
                       {ent.type === 'ORGANIZACION' && ent.codigoOllaComun && (
@@ -561,6 +584,45 @@ export function AdminPanelView({
             Aún no hay análisis registrados en <span className="font-code">ai_logs</span>.
           </p>
         )}
+      </section>
+
+      {/* Role Hygiene & Migration Section */}
+      <section className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col gap-gutter-md">
+        <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <div className="flex flex-col gap-gutter-xs">
+            <h2 className="font-headline text-title-lg text-on-surface">
+              Limpieza y migración del modelo de roles (users.roles)
+            </h2>
+            <p className="font-body text-body-md text-on-surface-variant">
+              Deja a todos los usuarios existentes con <span className="font-code">["ciudadano"]</span>{' '}
+              salvo quienes tengan un registro activo válido en <span className="font-code">businesses</span>{' '}
+              u <span className="font-code">organizations</span>, y elimina el campo legado <span className="font-code">rol</span>.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={migratingRoles}
+            onClick={() => void handleMigrateRoles()}
+            className="min-h-[44px] px-gutter-lg rounded bg-primary text-on-primary font-label text-label-lg neu-primary inline-flex items-center gap-gutter-xs hover:brightness-110 disabled:opacity-60"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+              admin_panel_settings
+            </span>
+            <span>{migratingRoles ? 'Migrando usuarios...' : 'Ejecutar migración de roles'}</span>
+          </button>
+        </header>
+
+        <div className="p-gutter-md rounded bg-surface neu-inset flex flex-col gap-gutter-xs">
+          <p className="font-title text-label-lg text-on-surface">
+            Cómo asignar un administrador manualmente (nunca desde la app)
+          </p>
+          <p className="font-body text-label-sm text-on-surface-variant">
+            1. Abre Firebase Console &gt; Firestore Database (<span className="font-code">ai-studio-896af995-eb5d-4301-817b-49f7af9423db</span>).{' '}
+            2. En la colección <span className="font-code">admins</span>, crea un documento con ID igual al{' '}
+            <span className="font-code">uid</span> del usuario y campo <span className="font-code">granted_at</span> (tipo Timestamp).{' '}
+            También puedes ejecutar <span className="font-code">scripts/migrateRoles.ts</span> para limpiar cuentas de prueba.
+          </p>
+        </div>
       </section>
     </main>
   );

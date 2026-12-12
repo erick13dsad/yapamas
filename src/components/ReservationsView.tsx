@@ -53,7 +53,7 @@ export function ReservationsView({
     setCodeError(null);
     setBusyId(res.id);
     try {
-      await onConfirmPickup(res.id, role === 'comercio' ? res.pickupCode : undefined);
+      await onConfirmPickup(res.id, role === 'empresa' ? res.pickupCode : undefined);
       setCodeFeedback(`Entrega ${res.pickupCode} confirmada.`);
     } catch (err) {
       setCodeError(
@@ -84,20 +84,20 @@ export function ReservationsView({
     <main className="flex-1 max-w-7xl w-full mx-auto px-gutter-md md:px-page-margin py-gutter-md md:py-section flex flex-col gap-gutter-lg">
       <section className="flex flex-col gap-gutter-xs">
         <h1 className="font-display text-display-lg-mobile md:text-headline-lg text-on-surface">
-          {role === 'comercio'
+          {role === 'empresa'
             ? 'Gestión de entregas'
             : role === 'organizacion'
-            ? 'Reservas y recepciones de olla común'
+            ? 'Reservas de donaciones de olla común'
             : 'Mis reservas y códigos de recogida'}
         </h1>
         <p className="font-body text-body-md md:text-body-lg text-on-surface-variant">
-          {role === 'comercio'
-            ? 'Verifica el código de recogida en tienda para actualizar stock e impacto en Firestore.'
-            : 'Recogida directa en el establecimiento presentando tu código.'}
+          {role === 'empresa'
+            ? 'Verifica el código de recogida en tienda para confirmar entregas y registrar impacto.'
+            : 'Presenta tu código de recogida directamente en el establecimiento; la empresa confirmará la entrega.'}
         </p>
       </section>
 
-      {role === 'comercio' && (
+      {role === 'empresa' && (
         <form
           onSubmit={(e) => void handleCodeSubmit(e)}
           className="p-gutter-lg rounded-md bg-surface neu-raised flex flex-col md:flex-row items-stretch md:items-end gap-gutter-md"
@@ -170,7 +170,7 @@ export function ReservationsView({
                         {res.itemTitle} ({res.quantity} {res.unitLabel})
                       </h3>
                       <p className="font-body text-body-md text-on-surface-variant">
-                        {role === 'comercio'
+                        {role === 'empresa'
                           ? `${res.requesterName} · Recoge ${res.pickupWindow}`
                           : `${res.businessName} · ${res.address}`}
                       </p>
@@ -181,7 +181,16 @@ export function ReservationsView({
                         Horario: {res.pickupWindow}
                       </span>
 
-                      {role === 'ciudadano' ? (
+                      {role === 'empresa' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleConfirmCard(res)}
+                          className="min-h-[40px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary disabled:opacity-60"
+                        >
+                          {busy ? 'Confirmando...' : 'Confirmar entrega'}
+                        </button>
+                      ) : (
                         <button
                           type="button"
                           disabled={busy}
@@ -190,31 +199,6 @@ export function ReservationsView({
                         >
                           {busy ? 'Cancelando...' : 'Cancelar reserva'}
                         </button>
-                      ) : (
-                        <div className="flex items-center gap-gutter-xs">
-                          {role === 'organizacion' && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleCancelCard(res)}
-                              className="min-h-[40px] px-gutter-sm rounded bg-surface text-danger font-label text-label-sm neu-raised-sm disabled:opacity-60"
-                            >
-                              Cancelar
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleConfirmCard(res)}
-                            className="min-h-[40px] px-gutter-md rounded bg-primary text-on-primary font-label text-label-sm neu-primary disabled:opacity-60"
-                          >
-                            {busy
-                              ? 'Confirmando...'
-                              : role === 'organizacion'
-                              ? 'Confirmar recepción'
-                              : 'Confirmar entrega'}
-                          </button>
-                        </div>
                       )}
                     </div>
                   </article>

@@ -2,7 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import { IMAGES } from '../data/mockData';
 import { analyzeSurplusPhotoWithAI } from '../services/aiAnalysisClient';
 import {
+  explainDonationWithAI,
+  type DonationExplanationResult,
+} from '../services/donationExplanationClient';
+import {
+  type BusinessRecord,
   type ManualPublicationInput,
+  type MapOrganizationPin,
   updateAiLogPublishedCount,
   uploadPublicationPhoto,
 } from '../services/yapamasFirestore';
@@ -15,11 +21,14 @@ import type {
   SurplusItem,
   UserProfile,
 } from '../types/yapamas';
+import { LimaMapView } from './LimaMapView';
 import { ResilientImage } from './ResilientImage';
 
 interface MerchantPanelViewProps {
   user: UserProfile;
   businessId?: string;
+  business?: BusinessRecord | null;
+  organizations?: MapOrganizationPin[];
   activeOffers: SurplusItem[];
   pendingPickups: Reservation[];
   completedPickups: Reservation[];
@@ -27,6 +36,10 @@ interface MerchantPanelViewProps {
   onCreatePublication: (input: ManualPublicationInput) => Promise<void>;
   onSeedSamples: () => Promise<void>;
   onConfirmPickup: (reservationId: string, expectedCode?: string) => Promise<void>;
+  onPublicationAction?: (
+    publicationId: string,
+    action: 'EXPIRING_SOON' | 'EXPIRED' | 'CANCELLED'
+  ) => Promise<void>;
 }
 
 interface EditableDraftItem extends AiDetectedItemDraft {
@@ -62,6 +75,8 @@ function formatDuration(seconds: number): string {
 export function MerchantPanelView({
   user,
   businessId,
+  business,
+  organizations = [],
   activeOffers,
   pendingPickups,
   completedPickups,
@@ -69,6 +84,7 @@ export function MerchantPanelView({
   onCreatePublication,
   onSeedSamples,
   onConfirmPickup,
+  onPublicationAction,
 }: MerchantPanelViewProps) {
   const [publisherMode, setPublisherMode] = useState<'ai' | 'manual'>('ai');
 
@@ -119,6 +135,13 @@ export function MerchantPanelView({
   const [pickupCodeMsg, setPickupCodeMsg] = useState<string | null>(null);
   const [pickupCodeErr, setPickupCodeErr] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [offerActionId, setOfferActionId] = useState<string | null>(null);
+  const [offerActionMsg, setOfferActionMsg] = useState<string | null>(null);
+  const [explainingDonationId, setExplainingDonationId] = useState<string | null>(null);
+  const [donationExplanations, setDonationExplanations] = useState<
+    Record<string, DonationExplanationResult>
+  >({});
+  const [donationExplainErrors, setDonationExplainErrors] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioFileInputRef = useRef<HTMLInputElement>(null);
@@ -1518,46 +1541,200 @@ export function MerchantPanelView({
               </span>
             </header>
 
+            {offerActionMsg && (
+              <p className="font-label text-label-sm text-primary">{offerActionMsg}</p>
+            )}
+
             {loading ? (
               <div className="h-24 rounded bg-surface neu-inset animate-pulse" />
             ) : activeOffers.length > 0 ? (
               <div className="flex flex-col gap-gutter-sm">
-                {activeOffers.slice(0, 8).map((offer) => (
-                  <div
-                    key={offer.id}
-                    className="p-gutter-sm rounded bg-surface neu-inset flex items-center justify-between gap-gutter-sm"
-                  >
-                    <div className="flex flex-col min-w-0">
-                      <span className="font-title text-title-md text-on-surface truncate">
-                        {offer.title}
-                      </span>
-                      <span className="font-body text-body-md text-on-surface-variant truncate">
-                        {offer.availableQty}/{offer.totalQty} disp. ·{' '}
-                        {offer.mode === 'DONACION'
-                          ? 'Donación solidaria'
-                          : `S/ ${offer.recuperativePrice.toFixed(2)}`}{' '}
-                        · {offer.pickupWindow}
-                      </span>
-                    </div>
-                    <span
-                      className={`h-7 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm shrink-0 ${
-                        offer.status === 'AVAILABLE'
-                          ? 'bg-success text-on-success'
-                          : offer.status === 'RESERVED'
-                          ? 'bg-warning text-on-warning'
-                          : 'bg-surface-variant text-on-surface-variant'
-                      }`}
+                {activeOffers.slice(0, 8).map((offer) => {
+                  const canManage =
+                    Boolean(onPublicationAction) &&
+                    (offer.status === 'AVAILABLE' || offer.status === 'RESERVED');
+                  const busy = offerActionId === offer.id;
+                  return (
+                    <div
+                      key={offer.id}
+                      className="p-gutter-sm rounded bg-surface neu-inset flex flex-col gap-gutter-xs"
                     >
-                      {offer.status === 'AVAILABLE'
-                        ? 'Activa'
-                        : offer.status === 'RESERVED'
-                        ? 'Reservada'
-                        : offer.status === 'COMPLETED'
-                        ? 'Entregada'
-                        : offer.status}
-                    </span>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between gap-gutter-sm">
+                        <div className="flex flex-col min-w-0">
+                          <span className="font-title text-title-md text-on-surface truncate">
+                            {offer.title}
+                          </span>
+                          <span className="font-body text-body-md text-on-surface-variant truncate">
+                            {offer.availableQty}/{offer.totalQty} disp. ·{' '}
+                            {offer.mode === 'DONACION'
+                              ? 'Donación solidaria'
+                              : `S/ ${offer.recuperativePrice.toFixed(2)}`}{' '}
+                            · {offer.pickupWindow}
+                          </span>
+                        </div>
+                        <span
+                          className={`h-7 inline-flex items-center px-gutter-sm rounded-full font-label text-label-sm shrink-0 ${
+                            offer.status === 'AVAILABLE'
+                              ? 'bg-success text-on-success'
+                              : offer.status === 'RESERVED'
+                              ? 'bg-warning text-on-warning'
+                              : 'bg-surface-variant text-on-surface-variant'
+                          }`}
+                        >
+                          {offer.status === 'AVAILABLE'
+                            ? 'Activa'
+                            : offer.status === 'RESERVED'
+                            ? 'Reservada'
+                            : offer.status === 'COMPLETED'
+                            ? 'Entregada'
+                            : offer.status === 'CANCELLED'
+                            ? 'Cancelada'
+                            : offer.status === 'EXPIRED'
+                            ? 'Vencida'
+                            : offer.status}
+                        </span>
+                      </div>
+
+                      {canManage && onPublicationAction && (
+                        <div className="flex flex-wrap items-center justify-end gap-gutter-xs pt-gutter-xs border-t border-outline-variant/50">
+                          {offer.mode === 'DONACION' && (
+                            <button
+                              type="button"
+                              disabled={explainingDonationId === offer.id}
+                              onClick={async () => {
+                                setExplainingDonationId(offer.id);
+                                setDonationExplainErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[offer.id];
+                                  return next;
+                                });
+                                try {
+                                  const res = await explainDonationWithAI(offer.id);
+                                  setDonationExplanations((prev) => ({ ...prev, [offer.id]: res }));
+                                } catch (err) {
+                                  setDonationExplainErrors((prev) => ({
+                                    ...prev,
+                                    [offer.id]:
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'No pudimos consultar el ranking de ollas comunes.',
+                                  }));
+                                } finally {
+                                  setExplainingDonationId(null);
+                                }
+                              }}
+                              className="min-h-[30px] px-gutter-sm rounded bg-surface text-success font-label text-label-sm neu-raised-sm hover:brightness-95 disabled:opacity-60 inline-flex items-center gap-1"
+                            >
+                              <span
+                                className="material-symbols-outlined text-[15px]"
+                                aria-hidden="true"
+                              >
+                                volunteer_activism
+                              </span>
+                              <span>
+                                {explainingDonationId === offer.id
+                                  ? 'Analizando...'
+                                  : 'Ollas priorizadas'}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              setOfferActionId(offer.id);
+                              setOfferActionMsg(null);
+                              try {
+                                await onPublicationAction(offer.id, 'EXPIRING_SOON');
+                                setOfferActionMsg(
+                                  `Recordatorio enviado para "${offer.title}".`
+                                );
+                              } finally {
+                                setOfferActionId(null);
+                              }
+                            }}
+                            className="min-h-[30px] px-gutter-sm rounded bg-surface text-primary font-label text-label-sm neu-raised-sm hover:brightness-95 disabled:opacity-60"
+                          >
+                            Recordar recogida
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={async () => {
+                              setOfferActionId(offer.id);
+                              setOfferActionMsg(null);
+                              try {
+                                await onPublicationAction(offer.id, 'CANCELLED');
+                                setOfferActionMsg(
+                                  `"${offer.title}" cancelada y notificada a reservas activas.`
+                                );
+                              } finally {
+                                setOfferActionId(null);
+                              }
+                            }}
+                            className="min-h-[30px] px-gutter-sm rounded bg-surface text-danger font-label text-label-sm neu-raised-sm hover:brightness-95 disabled:opacity-60"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      )}
+
+                      {donationExplainErrors[offer.id] && (
+                        <p className="font-label text-label-sm text-danger" role="alert">
+                          {donationExplainErrors[offer.id]}
+                        </p>
+                      )}
+
+                      {donationExplanations[offer.id] && (
+                        <div className="p-gutter-sm rounded bg-surface border border-outline-variant flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-gutter-xs flex-wrap">
+                            <span className="font-label text-label-sm text-primary">
+                              Ranking determinista de ollas · ~
+                              {donationExplanations[offer.id].racionesReferenciales} raciones
+                              referenciales
+                            </span>
+                            <span className="font-code text-[11px] text-on-surface-variant">
+                              {donationExplanations[offer.id].aiUsed ? 'Gemini + Haversine' : 'Solo determinista'}
+                            </span>
+                          </div>
+                          {donationExplanations[offer.id].aiUsed &&
+                          donationExplanations[offer.id].explicacion ? (
+                            <p className="font-body text-label-sm text-on-surface">
+                              {donationExplanations[offer.id].explicacion}
+                            </p>
+                          ) : (
+                            <p className="font-body text-label-sm text-on-surface-variant">
+                              {donationExplanations[offer.id].aiError ||
+                                donationExplanations[offer.id].explicacionDeterminista}
+                            </p>
+                          )}
+                          {donationExplanations[offer.id].rankingOllas.length > 0 ? (
+                            <ul className="flex flex-col gap-1 pt-1">
+                              {donationExplanations[offer.id].rankingOllas.slice(0, 3).map((org, idx) => (
+                                <li
+                                  key={org.org_uid}
+                                  className="font-body text-label-sm text-on-surface-variant flex items-center justify-between gap-2 flex-wrap"
+                                >
+                                  <span className="text-on-surface font-label">
+                                    #{idx + 1} {org.nombre} ({org.distrito})
+                                    {org.ubicacion_aproximada ? ' · Ubic. aprox.' : ''}
+                                  </span>
+                                  <span className="font-code text-primary tabular-nums">
+                                    {org.distance_km} km · {org.priority_score}/100
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="font-body text-label-sm text-on-surface-variant">
+                              Aún no hay ollas comunes registradas en el directorio activo.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div className="flex flex-col gap-gutter-sm">
@@ -1576,6 +1753,21 @@ export function MerchantPanelView({
               </div>
             )}
           </section>
+
+          {/* Business Location, Active Publications & Nearby Ollas Map */}
+          <LimaMapView
+            items={activeOffers.filter((o) => o.status === 'AVAILABLE' || o.status === 'RESERVED')}
+            organizations={organizations}
+            variant="merchant"
+            heightClassName="h-[300px]"
+            referencePin={{
+              lat: business?.lat ?? user.comercioLat ?? -12.1118,
+              lng: business?.lng ?? user.comercioLng ?? -77.0125,
+              label: business?.nombre || user.comercioNombre || 'Mi establecimiento',
+              subtitle: business?.direccion || user.comercioDireccion || user.distrito,
+              approximate: business ? !business.ubicacion_confirmada : false,
+            }}
+          />
         </div>
       </div>
     </main>

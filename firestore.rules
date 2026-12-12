@@ -21,11 +21,21 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Admin is NEVER assignable from the client/app. Managed exclusively via /admins/{uid}
+    // in Firebase Console or admin CLI scripts (plus initial bootstrapped admin email).
     function isAdmin() {
       return isVerifiedUser() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         request.auth.token.email == 'bonifaciorosalesgean@gmail.com'
       );
+    }
+
+    function userHasActiveRole(roleName) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.estado == 'ACTIVO'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles is list
+        && roleName in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles;
     }
 
     function isValidId(id) {
@@ -41,13 +51,26 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints ---
+    // Strict Total Array Guarding: roles is always ['ciudadano'] or ['ciudadano', 'empresa'|'organizacion']
+    function isValidRolesList(roles) {
+      return roles is list
+        && roles.size() >= 1
+        && roles.size() <= 2
+        && roles[0] == 'ciudadano'
+        && (
+          roles.size() == 1 ||
+          roles[1] in ['empresa', 'organizacion']
+        );
+    }
+
     function isValidUser(data, userId) {
-      return data.keys().hasAll(['uid', 'nombre', 'email', 'rol', 'distrito', 'estado', 'creado_en', 'actualizado_en'])
-        && data.keys().hasOnly(['uid', 'nombre', 'email', 'rol', 'distrito', 'estado', 'creado_en', 'actualizado_en'])
+      return data.keys().hasAll(['uid', 'nombre', 'email', 'foto_url', 'roles', 'distrito', 'estado', 'creado_en', 'actualizado_en'])
+        && data.keys().hasOnly(['uid', 'nombre', 'email', 'foto_url', 'roles', 'distrito', 'estado', 'creado_en', 'actualizado_en'])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
         && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
-        && data.rol is string && data.rol in ['ciudadano', 'comercio', 'organizacion', 'admin']
+        && data.foto_url is string && data.foto_url.size() <= 500
+        && isValidRolesList(data.roles)
         && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
         && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
         && data.creado_en is timestamp
@@ -55,8 +78,14 @@ service cloud.firestore {
     }
 
     function isValidBusiness(data) {
-      return data.keys().hasAll(['owner_uid', 'nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'estado', 'creado_en', 'actualizado_en'])
-        && data.keys().hasOnly(['owner_uid', 'nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'estado', 'creado_en', 'actualizado_en'])
+      return data.keys().hasAll([
+          'owner_uid', 'nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng',
+          'ubicacion_confirmada', 'declaracion_responsabilidad', 'estado', 'creado_en', 'actualizado_en'
+        ])
+        && data.keys().hasOnly([
+          'owner_uid', 'nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng',
+          'ubicacion_confirmada', 'declaracion_responsabilidad', 'estado', 'creado_en', 'actualizado_en'
+        ])
         && data.owner_uid is string && isValidId(data.owner_uid)
         && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 120
         && data.rubro is string && data.rubro.size() >= 1 && data.rubro.size() <= 80
@@ -64,7 +93,8 @@ service cloud.firestore {
         && data.direccion is string && data.direccion.size() >= 1 && data.direccion.size() <= 200
         && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
         && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
-        && data.ubicacion_confirmada is bool
+        && data.ubicacion_confirmada is bool && data.ubicacion_confirmada == true
+        && data.declaracion_responsabilidad is bool && data.declaracion_responsabilidad == true
         && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
         && data.creado_en is timestamp
         && data.actualizado_en is timestamp;
@@ -86,7 +116,7 @@ service cloud.firestore {
 
     function isValidOrganization(data) {
       return data.keys().hasAll(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
-        && data.keys().hasOnly(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
+        && data.keys().hasOnly(['owner_uid', 'codigo_olla_comun', 'nombre', 'distrito', 'direccion', 'ubigeo', 'beneficiarios_padron', 'lat', 'lng', 'ubicacion_confirmada', 'ubicacion_aproximada', 'declaracion_representante', 'fecha_declaracion', 'estado', 'actualizado_en'])
         && data.owner_uid is string && isValidId(data.owner_uid)
         && data.codigo_olla_comun is string && data.codigo_olla_comun.size() >= 3 && data.codigo_olla_comun.size() <= 40 && data.codigo_olla_comun.matches('^[a-zA-Z0-9_\\-]+$')
         && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 160
@@ -96,6 +126,8 @@ service cloud.firestore {
         && data.beneficiarios_padron is number && data.beneficiarios_padron >= 1 && data.beneficiarios_padron <= 5000
         && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
         && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && (!('ubicacion_confirmada' in data) || data.ubicacion_confirmada is bool)
+        && (!('ubicacion_aproximada' in data) || data.ubicacion_aproximada is bool)
         && data.declaracion_representante is bool && data.declaracion_representante == true
         && data.fecha_declaracion is timestamp
         && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
@@ -297,7 +329,7 @@ service cloud.firestore {
         ])
         && data.uid is string && isValidId(data.uid)
         && data.business_id is string && isValidId(data.business_id)
-        && data.endpoint is string && data.endpoint in ['/api/ia/analizar-foto']
+        && data.endpoint is string && data.endpoint in ['/api/ia/analizar-foto', '/api/ia/explicar-donacion']
         && data.modelo is string && data.modelo.size() >= 1 && data.modelo.size() <= 60
         && data.estado is string && data.estado in ['SUCCESS', 'ERROR', 'FALLBACK_MANUAL']
         && data.tiene_audio is bool
@@ -307,6 +339,68 @@ service cloud.firestore {
         && data.publicaciones_creadas is number && data.publicaciones_creadas >= 0 && data.publicaciones_creadas <= 20
         && data.error_mensaje is string && data.error_mensaje.size() <= 300
         && data.creado_en is timestamp;
+    }
+
+    function isValidOrganizationDirectory(data, orgId) {
+      return data.keys().hasAll(['org_uid', 'nombre', 'distrito', 'lat', 'lng', 'beneficiarios_padron', 'estado', 'actualizado_en'])
+        && data.keys().hasOnly(['org_uid', 'nombre', 'distrito', 'lat', 'lng', 'ubicacion_aproximada', 'beneficiarios_padron', 'estado', 'actualizado_en'])
+        && data.org_uid is string && data.org_uid == orgId && isValidId(data.org_uid)
+        && data.nombre is string && data.nombre.size() >= 1 && data.nombre.size() <= 160
+        && data.distrito is string && data.distrito.size() >= 1 && data.distrito.size() <= 80
+        && data.lat is number && data.lat >= -13.0 && data.lat <= -11.0
+        && data.lng is number && data.lng >= -78.0 && data.lng <= -76.0
+        && (!('ubicacion_aproximada' in data) || data.ubicacion_aproximada is bool)
+        && data.beneficiarios_padron is number && data.beneficiarios_padron >= 1 && data.beneficiarios_padron <= 5000
+        && data.estado is string && data.estado in ['ACTIVO', 'REVOCADO']
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidAdminRecipient(data, adminUid) {
+      return data.keys().hasAll(['uid', 'activo', 'actualizado_en'])
+        && data.keys().hasOnly(['uid', 'activo', 'actualizado_en'])
+        && data.uid is string && data.uid == adminUid && isValidId(data.uid)
+        && data.activo is bool
+        && data.actualizado_en is timestamp;
+    }
+
+    function isValidNotification(data, notificationId) {
+      return data.keys().hasAll([
+          'id', 'destino_uid', 'rol_destino', 'tipo', 'titulo', 'mensaje',
+          'publication_id', 'reservation_id', 'leida', 'creada_en'
+        ])
+        && data.keys().hasOnly([
+          'id', 'destino_uid', 'rol_destino', 'tipo', 'titulo', 'mensaje',
+          'publication_id', 'reservation_id', 'explicacion_ia', 'raciones_estimadas',
+          'distancia_km', 'leida', 'creada_en'
+        ])
+        && data.id is string && data.id == notificationId && isValidId(data.id)
+        && data.destino_uid is string && isValidId(data.destino_uid)
+        && data.rol_destino is string && data.rol_destino in ['ciudadano', 'empresa', 'organizacion', 'admin']
+        && data.tipo is string && data.tipo.size() >= 3 && data.tipo.size() <= 60
+        && data.tipo in [
+          'NUEVA_DONACION_CERCANA',
+          'RESERVA_CONFIRMADA',
+          'RECORDATORIO_RECOGIDA',
+          'DONACION_CANCELADA_O_VENCIDA',
+          'NUEVA_RESERVA_VENTA',
+          'NUEVA_RESERVA_DONACION',
+          'RECOGIDA_CONFIRMADA',
+          'STOCK_AGOTADO',
+          'PUBLICACION_POR_VENCER_O_VENCIDA',
+          'PUBLICACION_ACTUALIZADA_O_CANCELADA',
+          'RESERVA_CANCELADA',
+          'ROL_CONCEDIDO',
+          'NUEVA_SOLICITUD_ROL'
+        ]
+        && data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 140
+        && data.mensaje is string && data.mensaje.size() >= 1 && data.mensaje.size() <= 500
+        && data.publication_id is string && data.publication_id.size() <= 128 && (data.publication_id == '' || isValidId(data.publication_id))
+        && data.reservation_id is string && data.reservation_id.size() <= 128 && (data.reservation_id == '' || isValidId(data.reservation_id))
+        && (!('explicacion_ia' in data) || data.explicacion_ia == null || (data.explicacion_ia is string && data.explicacion_ia.size() <= 600))
+        && (!('raciones_estimadas' in data) || data.raciones_estimadas == null || (data.raciones_estimadas is number && data.raciones_estimadas >= 0 && data.raciones_estimadas <= 50000))
+        && (!('distancia_km' in data) || data.distancia_km == null || (data.distancia_km is number && data.distancia_km >= 0 && data.distancia_km <= 500))
+        && data.leida is bool
+        && data.creada_en is timestamp;
     }
 
     // --- Collection: public_publications (Public read ONLY for AVAILABLE; zero owner_uid/PII) ---
@@ -321,7 +415,10 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/publications/$(publicationId))
         && (
           isAdmin() ||
-          getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.owner_uid == request.auth.uid
+          (
+            userHasActiveRole('empresa')
+            && getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.owner_uid == request.auth.uid
+          )
         )
         && getAfter(/databases/$(database)/documents/publications/$(publicationId)).data.estado == incoming().estado;
 
@@ -367,7 +464,8 @@ service cloud.firestore {
         && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
           (
-            getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.owner_uid == request.auth.uid
+            userHasActiveRole('empresa')
+            && getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.owner_uid == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'actualizado_en'])
           )
         );
@@ -375,7 +473,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(businessId);
     }
 
-    // --- Collection: admins ---
+    // --- Collection: admins (Managed strictly outside the app) ---
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin() && resource.data.granted_at is timestamp;
@@ -421,33 +519,80 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(ollaCode);
     }
 
-    // --- Collection: users (PII strictly isolated) ---
+    // --- Collection: users (Strict citizen-only signup; roles/estado locked from free client edits) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
 
+      // Registration ALWAYS creates a citizen-only account: roles == ['ciudadano']
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && isOwner(userId)
         && isValidUser(incoming(), userId)
-        && incoming().rol in ['ciudadano', 'comercio', 'organizacion']
+        && incoming().roles.size() == 1
+        && incoming().roles[0] == 'ciudadano'
         && incoming().estado == 'ACTIVO'
         && incoming().creado_en == request.time
-        && incoming().actualizado_en == request.time
-        && (
-          incoming().rol != 'organizacion' ||
-          existsAfter(/databases/$(database)/documents/organizations/$(userId))
-        );
+        && incoming().actualizado_en == request.time;
 
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidUser(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().creado_en == existing().creado_en
         && incoming().actualizado_en == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'rol', 'actualizado_en'])) ||
-          (isOwner(userId) && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'distrito', 'actualizado_en']))
+          // 1. Admin revoking role / estado or migrating legacy user documents
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['roles', 'estado', 'foto_url', 'rol', 'actualizado_en'])
+          ) ||
+          // 2. Owner updating ONLY basic profile fields (cannot touch roles or estado)
+          (
+            isOwner(userId)
+            && existing().estado == 'ACTIVO'
+            && existing().roles is list
+            && incoming().roles == existing().roles
+            && incoming().estado == existing().estado
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'distrito', 'foto_url', 'actualizado_en'])
+          ) ||
+          // 3. Atomic enrollment as 'empresa' (requires citizen-only user + new active business with responsibility declaration)
+          (
+            isOwner(userId)
+            && existing().estado == 'ACTIVO'
+            && existing().roles is list
+            && existing().roles.size() == 1
+            && existing().roles[0] == 'ciudadano'
+            && incoming().roles.size() == 2
+            && incoming().roles[0] == 'ciudadano'
+            && incoming().roles[1] == 'empresa'
+            && incoming().estado == existing().estado
+            && incoming().diff(existing()).affectedKeys().hasOnly(['roles', 'actualizado_en'])
+            && !exists(/databases/$(database)/documents/organizations/$(userId))
+            && existsAfter(/databases/$(database)/documents/businesses/$(userId))
+            && getAfter(/databases/$(database)/documents/businesses/$(userId)).data.owner_uid == userId
+            && getAfter(/databases/$(database)/documents/businesses/$(userId)).data.declaracion_responsabilidad == true
+            && getAfter(/databases/$(database)/documents/businesses/$(userId)).data.estado == 'ACTIVO'
+          ) ||
+          // 4. Atomic enrollment as 'organizacion' (requires citizen-only user + active MIDIS organization with representative declaration)
+          (
+            isOwner(userId)
+            && existing().estado == 'ACTIVO'
+            && existing().roles is list
+            && existing().roles.size() == 1
+            && existing().roles[0] == 'ciudadano'
+            && incoming().roles.size() == 2
+            && incoming().roles[0] == 'ciudadano'
+            && incoming().roles[1] == 'organizacion'
+            && incoming().estado == existing().estado
+            && incoming().diff(existing()).affectedKeys().hasOnly(['roles', 'actualizado_en'])
+            && !exists(/databases/$(database)/documents/businesses/$(userId))
+            && existsAfter(/databases/$(database)/documents/organizations/$(userId))
+            && getAfter(/databases/$(database)/documents/organizations/$(userId)).data.owner_uid == userId
+            && getAfter(/databases/$(database)/documents/organizations/$(userId)).data.declaracion_representante == true
+            && getAfter(/databases/$(database)/documents/organizations/$(userId)).data.estado == 'ACTIVO'
+          )
         );
 
       allow delete: if false;
@@ -460,11 +605,17 @@ service cloud.firestore {
 
       allow create: if isVerifiedUser()
         && isValidId(businessId)
+        && businessId == request.auth.uid
         && isValidBusiness(incoming())
         && incoming().owner_uid == request.auth.uid
+        && incoming().declaracion_responsabilidad == true
         && incoming().estado == 'ACTIVO'
         && incoming().creado_en == request.time
-        && incoming().actualizado_en == request.time;
+        && incoming().actualizado_en == request.time
+        && !exists(/databases/$(database)/documents/organizations/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles.size() == 2
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles[1] == 'empresa';
 
       allow update: if isVerifiedUser()
         && isValidId(businessId)
@@ -473,8 +624,13 @@ service cloud.firestore {
         && incoming().creado_en == existing().creado_en
         && incoming().actualizado_en == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
-          (existing().owner_uid == request.auth.uid && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'actualizado_en']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'declaracion_responsabilidad', 'actualizado_en'])) ||
+          (
+            userHasActiveRole('empresa')
+            && existing().owner_uid == request.auth.uid
+            && existing().estado == 'ACTIVO'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'rubro', 'distrito', 'direccion', 'lat', 'lng', 'ubicacion_confirmada', 'actualizado_en'])
+          )
         );
 
       allow delete: if false;
@@ -493,17 +649,16 @@ service cloud.firestore {
         && incoming().estado == 'ACTIVO'
         && incoming().fecha_declaracion == request.time
         && incoming().actualizado_en == request.time
-        && (
-          isAdmin() ||
-          (
-            exists(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun))
-            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.estado == 'ACTIVO'
-            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.reclamado_por_uid == null
-            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.revocada_por_admin == false
-            && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.ubigeo == incoming().ubigeo
-            && getAfter(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.reclamado_por_uid == request.auth.uid
-          )
-        );
+        && !exists(/databases/$(database)/documents/businesses/$(request.auth.uid))
+        && exists(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun))
+        && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.estado == 'ACTIVO'
+        && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.reclamado_por_uid == null
+        && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.revocada_por_admin == false
+        && get(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.ubigeo == incoming().ubigeo
+        && getAfter(/databases/$(database)/documents/midis_ollas_padron/$(incoming().codigo_olla_comun)).data.reclamado_por_uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles.size() == 2
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.roles[1] == 'organizacion';
 
       allow update: if isVerifiedUser()
         && isValidId(orgId)
@@ -515,13 +670,18 @@ service cloud.firestore {
         && incoming().actualizado_en == request.time
         && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
-          (existing().owner_uid == request.auth.uid && existing().estado == 'ACTIVO' && incoming().diff(existing()).affectedKeys().hasOnly(['direccion', 'lat', 'lng', 'actualizado_en']))
+          (
+            userHasActiveRole('organizacion')
+            && existing().owner_uid == request.auth.uid
+            && existing().estado == 'ACTIVO'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['direccion', 'lat', 'lng', 'ubicacion_confirmada', 'ubicacion_aproximada', 'actualizado_en'])
+          )
         );
 
       allow delete: if false;
     }
 
-    // --- Collection: publications (contains owner_uid -> authenticated only) ---
+    // --- Collection: publications (ONLY active 'empresa' can create or confirm delivery) ---
     match /publications/{publicationId} {
       allow get: if isSignedIn() && isValidId(publicationId) && (
         existing().estado in ['AVAILABLE', 'RESERVED'] ||
@@ -534,7 +694,9 @@ service cloud.firestore {
         isAdmin()
       );
 
+      // Strictly ONLY users with 'empresa' role and an ACTIVO business can publish
       allow create: if isVerifiedUser()
+        && userHasActiveRole('empresa')
         && isValidId(publicationId)
         && isValidPublication(incoming())
         && incoming().owner_uid == request.auth.uid
@@ -557,13 +719,19 @@ service cloud.firestore {
         && (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])) ||
           (
-            existing().owner_uid == request.auth.uid
+            userHasActiveRole('empresa')
+            && existing().owner_uid == request.auth.uid
             && !(existing().estado in ['COMPLETED', 'CANCELLED'])
             && incoming().estado in ['CANCELLED', 'EXPIRED']
             && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
           ) ||
+          // Reservation stock lock (VENTA by ciudadano; DONACION by organizacion)
           (
             existing().estado == 'AVAILABLE'
+            && (
+              (existing().modalidad == 'VENTA' && userHasActiveRole('ciudadano')) ||
+              (existing().modalidad == 'DONACION' && userHasActiveRole('organizacion'))
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
             && incoming().cantidad_reservada > existing().cantidad_reservada
             && (incoming().cantidad_reservada + existing().cantidad_entregada) <= existing().cantidad_total
@@ -575,6 +743,7 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CONFIRMED'
             && (incoming().cantidad_reservada - existing().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
           ) ||
+          // Reservation cancellation stock release
           (
             !(existing().estado in ['COMPLETED', 'CANCELLED'])
             && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'estado', 'actualizado_en'])
@@ -584,28 +753,15 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'CANCELLED'
             && (existing().cantidad_reservada - incoming().cantidad_reservada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
           ) ||
+          // Pickup confirmation: ONLY owning 'empresa' confirms deliveries of its publications
           (
-            existing().owner_uid == request.auth.uid
+            userHasActiveRole('empresa')
+            && existing().owner_uid == request.auth.uid
             && !(existing().estado in ['COMPLETED', 'CANCELLED'])
             && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'cantidad_entregada', 'estado', 'actualizado_en'])
             && incoming().cantidad_entregada > existing().cantidad_entregada
             && incoming().cantidad_reservada < existing().cantidad_reservada
             && (existing().cantidad_reservada - incoming().cantidad_reservada) == (incoming().cantidad_entregada - existing().cantidad_entregada)
-            && (
-              incoming().cantidad_entregada == existing().cantidad_total
-                ? incoming().estado == 'COMPLETED'
-                : incoming().estado in ['AVAILABLE', 'RESERVED']
-            )
-          ) ||
-          (
-            existing().modalidad == 'DONACION'
-            && !(existing().estado in ['COMPLETED', 'CANCELLED'])
-            && incoming().diff(existing()).affectedKeys().hasOnly(['cantidad_reservada', 'cantidad_entregada', 'estado', 'actualizado_en'])
-            && incoming().cantidad_entregada > existing().cantidad_entregada
-            && incoming().cantidad_reservada < existing().cantidad_reservada
-            && (existing().cantidad_reservada - incoming().cantidad_reservada) == (incoming().cantidad_entregada - existing().cantidad_entregada)
-            && getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.estado == 'PICKED_UP'
-            && (incoming().cantidad_entregada - existing().cantidad_entregada) == getAfter(/databases/$(database)/documents/reservations/$(publicationId + '_' + request.auth.uid)).data.cantidad
             && (
               incoming().cantidad_entregada == existing().cantidad_total
                 ? incoming().estado == 'COMPLETED'
@@ -617,7 +773,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // --- Collection: reservations ---
+    // --- Collection: reservations (VENTA -> ciudadano; DONACION -> organizacion; PICKED_UP -> owning empresa ONLY) ---
     match /reservations/{reservationId} {
       allow get: if isSignedIn() && isValidId(reservationId) && (
         existing().solicitante_uid == request.auth.uid ||
@@ -638,12 +794,17 @@ service cloud.firestore {
         && incoming().estado == 'CONFIRMED'
         && incoming().creado_en == request.time
         && incoming().actualizado_en == request.time
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.estado == 'ACTIVO'
         && (
-          incoming().tipo != 'ORGANIZACION' ||
           (
-            exists(/databases/$(database)/documents/organizations/$(request.auth.uid))
+            incoming().modalidad == 'VENTA'
+            && incoming().tipo == 'CIUDADANO'
+            && userHasActiveRole('ciudadano')
+          ) ||
+          (
+            incoming().modalidad == 'DONACION'
+            && incoming().tipo == 'ORGANIZACION'
+            && userHasActiveRole('organizacion')
+            && exists(/databases/$(database)/documents/organizations/$(request.auth.uid))
             && get(/databases/$(database)/documents/organizations/$(request.auth.uid)).data.estado == 'ACTIVO'
           )
         )
@@ -667,9 +828,10 @@ service cloud.firestore {
             existing().estado == 'CONFIRMED'
             && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'actualizado_en'])
             && (
+              // Requester can cancel their own reservation
               (existing().solicitante_uid == request.auth.uid && incoming().estado == 'CANCELLED') ||
-              (existing().owner_uid == request.auth.uid && incoming().estado == 'PICKED_UP') ||
-              (existing().solicitante_uid == request.auth.uid && existing().modalidad == 'DONACION' && incoming().estado == 'PICKED_UP')
+              // ONLY the owning 'empresa' can confirm pickup (PICKED_UP)
+              (userHasActiveRole('empresa') && existing().owner_uid == request.auth.uid && incoming().estado == 'PICKED_UP')
             )
           )
         );
@@ -677,26 +839,24 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // --- Collection: impact_events ---
+    // --- Collection: impact_events (Created ONLY by owning 'empresa' on confirmed pickup) ---
     match /impact_events/{eventId} {
       allow get: if isSignedIn() && isValidId(eventId) && existing().tipo in ['VENTA', 'DONACION'];
       allow list: if isSignedIn() && resource.data.tipo in ['VENTA', 'DONACION'];
 
       allow create: if isVerifiedUser()
+        && userHasActiveRole('empresa')
         && isValidId(eventId)
         && eventId == incoming().reservation_id
         && isValidImpactEvent(incoming())
+        && incoming().owner_uid == request.auth.uid
         && incoming().fecha == request.time
-        && (
-          incoming().owner_uid == request.auth.uid ||
-          (incoming().solicitante_uid == request.auth.uid && incoming().tipo == 'DONACION')
-        )
         && getAfter(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.estado == 'PICKED_UP';
 
       allow update, delete: if isAdmin();
     }
 
-    // --- Collection: ai_logs (AI analysis telemetry/audit; owner + admin only) ---
+    // --- Collection: ai_logs (ONLY active 'empresa' can create AI logs; owner + admin can read) ---
     match /ai_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (
         existing().uid == request.auth.uid ||
@@ -708,6 +868,7 @@ service cloud.firestore {
       );
 
       allow create: if isVerifiedUser()
+        && (userHasActiveRole('empresa') || userHasActiveRole('organizacion') || isAdmin())
         && isValidId(logId)
         && isValidAiLog(incoming())
         && incoming().uid == request.auth.uid
@@ -715,6 +876,7 @@ service cloud.firestore {
         && incoming().creado_en == request.time;
 
       allow update: if isVerifiedUser()
+        && userHasActiveRole('empresa')
         && isValidId(logId)
         && isValidAiLog(incoming())
         && existing().uid == request.auth.uid
@@ -728,6 +890,178 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['publicaciones_creadas']);
 
       allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    // --- Collection: organizations_directory (Non-PII routing projection for donation prioritization) ---
+    match /organizations_directory/{orgId} {
+      allow get: if isSignedIn() && isValidId(orgId) && (
+        isOwner(orgId) ||
+        userHasActiveRole('empresa') ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        (userHasActiveRole('empresa') && resource.data.estado == 'ACTIVO')
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(orgId)
+        && isValidOrganizationDirectory(incoming(), orgId)
+        && incoming().actualizado_en == request.time
+        && (
+          isAdmin() ||
+          (
+            orgId == request.auth.uid
+            && incoming().estado == 'ACTIVO'
+            && existsAfter(/databases/$(database)/documents/organizations/$(orgId))
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(orgId)
+        && isValidOrganizationDirectory(incoming(), orgId)
+        && incoming().org_uid == existing().org_uid
+        && incoming().actualizado_en == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['nombre', 'distrito', 'lat', 'lng', 'ubicacion_aproximada', 'beneficiarios_padron', 'estado', 'actualizado_en'])) ||
+          (
+            userHasActiveRole('organizacion')
+            && orgId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lat', 'lng', 'ubicacion_aproximada', 'actualizado_en'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(orgId);
+    }
+
+    // --- Collection: admin_recipients (Active admin UIDs for role-request notifications) ---
+    match /admin_recipients/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && existing().activo == true;
+      allow list: if isSignedIn() && resource.data.activo == true;
+
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecipient(incoming(), adminUid)
+        && incoming().actualizado_en == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecipient(incoming(), adminUid)
+        && incoming().uid == existing().uid
+        && incoming().actualizado_en == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activo', 'actualizado_en']);
+
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    // --- Collection: notifications (Server-triggered inbox; recipient reads own & updates ONLY 'leida'; no deletes) ---
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && existing().destino_uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.destino_uid == request.auth.uid;
+
+      // Created ONLY via verified server endpoints with strict cross-document relational verification
+      allow create: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), notificationId)
+        && incoming().leida == false
+        && incoming().creada_en == request.time
+        && (
+          isAdmin() ||
+          // 1. Self-notification: role granted to citizen
+          (
+            incoming().destino_uid == request.auth.uid
+            && incoming().rol_destino == 'ciudadano'
+            && incoming().tipo == 'ROL_CONCEDIDO'
+            && (userHasActiveRole('empresa') || userHasActiveRole('organizacion'))
+          ) ||
+          // 2. Self-notification: reservation confirmed for citizen or organization requester
+          (
+            incoming().destino_uid == request.auth.uid
+            && incoming().rol_destino in ['ciudadano', 'organizacion']
+            && incoming().tipo == 'RESERVA_CONFIRMADA'
+            && incoming().reservation_id != ''
+            && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.solicitante_uid == request.auth.uid
+          ) ||
+          // 3. Self-notification: empresa receives own pickup/stock/expiry alerts
+          (
+            incoming().destino_uid == request.auth.uid
+            && incoming().rol_destino == 'empresa'
+            && incoming().tipo in ['RECOGIDA_CONFIRMADA', 'STOCK_AGOTADO', 'PUBLICACION_POR_VENCER_O_VENCIDA']
+            && userHasActiveRole('empresa')
+            && incoming().publication_id != ''
+            && exists(/databases/$(database)/documents/publications/$(incoming().publication_id))
+            && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.owner_uid == request.auth.uid
+          ) ||
+          // 4. Empresa -> Organización (nearby donation prioritized by backend OR reservation/publication event)
+          (
+            incoming().rol_destino == 'organizacion'
+            && userHasActiveRole('empresa')
+            && incoming().publication_id != ''
+            && exists(/databases/$(database)/documents/publications/$(incoming().publication_id))
+            && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.owner_uid == request.auth.uid
+            && (
+              (
+                incoming().tipo == 'NUEVA_DONACION_CERCANA'
+                && get(/databases/$(database)/documents/publications/$(incoming().publication_id)).data.modalidad == 'DONACION'
+                && exists(/databases/$(database)/documents/organizations_directory/$(incoming().destino_uid))
+              ) ||
+              (
+                incoming().tipo in ['RESERVA_CONFIRMADA', 'RECOGIDA_CONFIRMADA', 'RECORDATORIO_RECOGIDA', 'DONACION_CANCELADA_O_VENCIDA']
+                && incoming().reservation_id != ''
+                && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+                && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.owner_uid == request.auth.uid
+                && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.solicitante_uid == incoming().destino_uid
+              )
+            )
+          ) ||
+          // 5. Empresa -> Ciudadano (pickup confirmed, reminder, or publication updated/cancelled)
+          (
+            incoming().rol_destino == 'ciudadano'
+            && userHasActiveRole('empresa')
+            && incoming().tipo in ['RECOGIDA_CONFIRMADA', 'RECORDATORIO_RECOGIDA', 'PUBLICACION_ACTUALIZADA_O_CANCELADA']
+            && incoming().reservation_id != ''
+            && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.owner_uid == request.auth.uid
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.solicitante_uid == incoming().destino_uid
+          ) ||
+          // 6. Ciudadano / Organización -> Empresa (new reservation, cancellation, or stock exhausted)
+          (
+            incoming().rol_destino == 'empresa'
+            && incoming().tipo in ['NUEVA_RESERVA_VENTA', 'NUEVA_RESERVA_DONACION', 'RESERVA_CANCELADA', 'STOCK_AGOTADO']
+            && incoming().reservation_id != ''
+            && exists(/databases/$(database)/documents/reservations/$(incoming().reservation_id))
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.solicitante_uid == request.auth.uid
+            && get(/databases/$(database)/documents/reservations/$(incoming().reservation_id)).data.owner_uid == incoming().destino_uid
+          ) ||
+          // 7. Enrolled citizen -> Admin (new empresa or organizacion role request for oversight/revocation)
+          (
+            incoming().rol_destino == 'admin'
+            && incoming().tipo == 'NUEVA_SOLICITUD_ROL'
+            && exists(/databases/$(database)/documents/admin_recipients/$(incoming().destino_uid))
+            && (userHasActiveRole('empresa') || userHasActiveRole('organizacion'))
+          )
+        );
+
+      // Recipient can ONLY toggle 'leida' on their own notifications; all other fields are strictly immutable
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), notificationId)
+        && existing().destino_uid == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().destino_uid == existing().destino_uid
+        && incoming().rol_destino == existing().rol_destino
+        && incoming().tipo == existing().tipo
+        && incoming().titulo == existing().titulo
+        && incoming().mensaje == existing().mensaje
+        && incoming().publication_id == existing().publication_id
+        && incoming().reservation_id == existing().reservation_id
+        && incoming().creada_en == existing().creada_en
+        && incoming().diff(existing()).affectedKeys().hasOnly(['leida'])
+        && incoming().leida is bool;
+
+      // Nobody can delete notifications from the client
+      allow delete: if false;
     }
   }
 }

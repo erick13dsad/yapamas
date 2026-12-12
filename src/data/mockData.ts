@@ -77,20 +77,22 @@ export const CATEGORY_META: Array<{
   { id: 'lacteos', label: 'Lácteos', icon: 'egg' },
 ];
 
-export const DEFAULT_PROFILES: Record<UserProfile['rol'], UserProfile> = {
+export const DEFAULT_PROFILES: Record<'ciudadano' | 'empresa' | 'organizacion' | 'admin', UserProfile> = {
   ciudadano: {
     uid: 'usr-ciudadano-1',
     nombre: 'Lucía Mendoza',
     email: 'lucia.mendoza@correo.pe',
-    rol: 'ciudadano',
+    fotoUrl: '',
+    roles: ['ciudadano'],
     distrito: 'Surquillo',
     estado: 'ACTIVO',
   },
-  comercio: {
-    uid: 'usr-comercio-1',
+  empresa: {
+    uid: 'usr-empresa-1',
     nombre: 'Carlos Paredes',
     email: 'contacto@eltrigal.pe',
-    rol: 'comercio',
+    fotoUrl: '',
+    roles: ['ciudadano', 'empresa'],
     distrito: 'Surquillo',
     estado: 'ACTIVO',
     comercioNombre: 'Panadería El Trigal',
@@ -101,7 +103,8 @@ export const DEFAULT_PROFILES: Record<UserProfile['rol'], UserProfile> = {
     uid: 'usr-olla-1',
     nombre: 'Rosa Quispe',
     email: 'ollasantarosa@comunidad.pe',
-    rol: 'organizacion',
+    fotoUrl: '',
+    roles: ['ciudadano', 'organizacion'],
     distrito: 'Surquillo',
     estado: 'ACTIVO',
     ollaCodigo: 'OC-150141-042',
@@ -112,7 +115,8 @@ export const DEFAULT_PROFILES: Record<UserProfile['rol'], UserProfile> = {
     uid: 'usr-admin-1',
     nombre: 'Coordinación Yapamas',
     email: 'admin@yapamas.pe',
-    rol: 'admin',
+    fotoUrl: '',
+    roles: ['ciudadano'],
     distrito: 'Lima Metropolitana',
     estado: 'ACTIVO',
   },

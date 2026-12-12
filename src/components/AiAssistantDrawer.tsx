@@ -36,7 +36,7 @@ export function AiAssistantDrawer({
   const initialGreeting: Record<UserRole, string> = {
     ciudadano:
       'Hola, soy el asistente de Yapamas. Puedo buscar ofertas por distrito, categoría o precio máximo (ej. "pan barato en Surquillo").',
-    comercio:
+    empresa:
       'Hola, dime qué excedente tienes hoy por texto o voz (ej. "tengo 30 panes y 8 pasteles, dona los pasteles") y preparo el borrador.',
     organizacion:
       'Hola, puedo listar las donaciones prioritarias cercanas a tu olla común y explicar sus raciones estimadas.',
@@ -56,7 +56,7 @@ export function AiAssistantDrawer({
 
   const quickPrompts: Record<UserRole, string[]> = {
     ciudadano: ['Pan hasta S/ 10 en Surquillo', 'Comidas en Miraflores o San Isidro', 'Ofertas de frutas'],
-    comercio: ['Tengo 30 panes y 8 pasteles, dona los pasteles', 'Publicar 15 empanadas a mitad de precio'],
+    empresa: ['Tengo 30 panes y 8 pasteles, dona los pasteles', 'Publicar 15 empanadas a mitad de precio'],
     organizacion: ['Listar donaciones cercanas hoy', 'Ver donaciones de panadería'],
     admin: ['Ver ofertas activas en Lima'],
   };
@@ -74,7 +74,7 @@ export function AiAssistantDrawer({
 
     let reply: AssistantMessage;
 
-    if (role === 'comercio') {
+    if (role === 'empresa') {
       reply = {
         id: `a-${Date.now() + 1}`,
         sender: 'assistant',
@@ -148,7 +148,7 @@ export function AiAssistantDrawer({
     setTimeout(() => {
       setIsListening(false);
       const sampleVoice =
-        role === 'comercio'
+        role === 'empresa'
           ? 'Tengo 30 panes y 8 pasteles, dona los pasteles'
           : role === 'organizacion'
           ? 'Listar donaciones cercanas hoy'

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CATEGORY_META, LIMA_DISTRICTS } from '../data/mockData';
+import type { MapBusinessPin } from '../services/yapamasFirestore';
 import type { FoodCategory, Reservation, SurplusItem } from '../types/yapamas';
 import { LimaMapView } from './LimaMapView';
 import { ResilientImage } from './ResilientImage';
 
 interface CitizenCatalogViewProps {
   items: SurplusItem[];
+  businesses?: MapBusinessPin[];
   loading: boolean;
   isAuthenticated: boolean;
   canSeedSamples?: boolean;
@@ -19,6 +21,7 @@ interface CitizenCatalogViewProps {
 
 export function CitizenCatalogView({
   items,
+  businesses = [],
   loading,
   isAuthenticated,
   canSeedSamples,
@@ -34,6 +37,7 @@ export function CitizenCatalogView({
   const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
   const [activeCategory, setActiveCategory] = useState<'todos' | FoodCategory>('todos');
   const [showMap, setShowMap] = useState(false);
+  const [mapFallbackNotice, setMapFallbackNotice] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
   // Modal state
@@ -235,7 +239,10 @@ export function CitizenCatalogView({
           <div className="md:col-span-3 flex gap-gutter-sm justify-end">
             <button
               type="button"
-              onClick={() => setShowMap((prev) => !prev)}
+              onClick={() => {
+                setMapFallbackNotice(false);
+                setShowMap((prev) => !prev);
+              }}
               aria-pressed={showMap}
               className={`w-full min-h-[44px] px-gutter-md py-gutter-sm rounded font-label text-label-lg inline-flex items-center justify-center gap-gutter-xs focus-visible:outline-2 focus-visible:outline-primary ${
                 showMap
@@ -302,7 +309,30 @@ export function CitizenCatalogView({
         </div>
       </section>
 
-      {/* Catalog Grid or Lima Map */}
+      {mapFallbackNotice && (
+        <div
+          role="status"
+          className="p-gutter-md rounded-md bg-surface neu-inset flex items-center justify-between gap-gutter-sm"
+        >
+          <div className="flex items-center gap-gutter-sm">
+            <span className="material-symbols-outlined text-primary text-title-lg" aria-hidden="true">
+              info
+            </span>
+            <p className="font-body text-body-md text-on-surface">
+              El mapa de Google Maps no pudo cargarse ahora; mostramos la lista completa del catálogo en su lugar.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMapFallbackNotice(false)}
+            className="font-label text-label-sm text-primary shrink-0"
+          >
+            Entendido
+          </button>
+        </div>
+      )}
+
+      {/* Catalog Grid or Google Maps View */}
       {loading ? (
         <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-gutter-lg">
           {[1, 2, 3].map((idx) => (
@@ -317,7 +347,17 @@ export function CitizenCatalogView({
           ))}
         </section>
       ) : showMap ? (
-        <LimaMapView items={filteredItems} onSelectReserve={openReserveModal} />
+        <LimaMapView
+          items={filteredItems}
+          businesses={businesses}
+          variant="catalog"
+          onOpenDetail={onOpenDetail}
+          onQuickReserve={openReserveModal}
+          onMapError={() => {
+            setShowMap(false);
+            setMapFallbackNotice(true);
+          }}
+        />
       ) : filteredItems.length > 0 ? (
         <section
           aria-label="Ofertas de excedentes alimentarios"
